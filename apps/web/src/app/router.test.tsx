@@ -22,6 +22,8 @@ export function TypedLinks() {
   return (
     <>
       <Link to="/_design">Style guide</Link>
+      <Link to="/">Today</Link>
+      <Link to="/settings/security">Security</Link>
       <Link to="/sign-in">Sign in</Link>
       <Link to="/sign-in" search={{ redirect: "/accounts" }}>
         Sign in, then accounts

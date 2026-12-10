@@ -1,6 +1,7 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, expect } from "vitest";
 import { App } from "@/app/App";
+import { setSessionExpiredHandler } from "@/app/queryClient";
 import { router } from "@/app/router";
 import { toast } from "@/shared/ui";
 
@@ -15,8 +16,20 @@ afterEach(() => {
 // moves the history to the URL. `settledAt` is where the router should end up when it differs from
 // `href`, for example after a redirect to sign-in. A load that retries a failed request needs a
 // longer `timeout`, because the query client waits a second before the retry.
-export async function renderAppAt(href: string, settledAt: string = href, timeout = 1000) {
+//
+// A 401 on a query ends the session through a handler the providers set, and that handler also sends
+// the browser to sign-in. `endsSession: false` takes the handler away, so a test sees only what the
+// route itself does.
+export async function renderAppAt(
+  href: string,
+  settledAt: string = href,
+  timeout = 1000,
+  { endsSession = true }: { endsSession?: boolean } = {},
+) {
   const view = render(<App />);
+  if (!endsSession) {
+    setSessionExpiredHandler(null);
+  }
   act(() => {
     router.history.push(href);
   });
