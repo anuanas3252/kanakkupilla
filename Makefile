@@ -89,6 +89,8 @@ IMAGE_TAG ?= dev
 #   - the api image runs as uid 10001 and has no AI libraries (the ai extra is not installed)
 #     and no dev package (pytest comes only from the dev group, so it guards `--no-dev` now,
 #     while the ai extra is still empty);
+#   - the api image has no pip, ensurepip, setuptools or wheel in its base interpreter, no
+#     pip command, and still starts: alembic, uvicorn and kanakku import and alembic runs;
 #   - the caddy-web image runs as uid 10002, starts with every capability dropped, a read-only
 #     root and no-new-privileges (the SR-30 flags), and its binary has no file capabilities;
 #   - the Caddyfile is valid.
@@ -105,6 +107,17 @@ build: ## Build the kanakku/api and kanakku/caddy-web images (tag IMAGE_TAG, def
 		grep -q "ModuleNotFoundError: No module named '$$lib'" <<<"$$out" \
 			|| { echo "import $$lib failed for the wrong reason: $$out"; exit 1; }; \
 	done
+	for lib in pip ensurepip setuptools pkg_resources wheel; do \
+		if out=$$(docker run --rm kanakku/api:$(IMAGE_TAG) /usr/local/bin/python3 -c "import $$lib" 2>&1); then \
+			echo "the base interpreter of kanakku/api:$(IMAGE_TAG) can import $$lib"; exit 1; \
+		fi; \
+		grep -q "ModuleNotFoundError: No module named '$$lib'" <<<"$$out" \
+			|| { echo "import $$lib failed for the wrong reason: $$out"; exit 1; }; \
+	done
+	pips="$$(docker run --rm kanakku/api:$(IMAGE_TAG) sh -c 'ls /usr/local/bin | grep -E "^pip" || true')"; \
+		test -z "$$pips" || { echo "kanakku/api:$(IMAGE_TAG) has pip commands: $$pips"; exit 1; }
+	docker run --rm kanakku/api:$(IMAGE_TAG) python -c "import alembic, uvicorn, kanakku"
+	docker run --rm kanakku/api:$(IMAGE_TAG) alembic --version
 	docker run --rm -e KANAKKU_HOSTNAME=kanakku.localhost -e KANAKKU_TLS_MODE=internal \
 		kanakku/caddy-web:$(IMAGE_TAG) caddy validate --config /etc/caddy/Caddyfile
 	test "$$(docker run --rm --entrypoint id kanakku/caddy-web:$(IMAGE_TAG) -u)" = 10002
@@ -112,3 +125,46 @@ build: ## Build the kanakku/api and kanakku/caddy-web images (tag IMAGE_TAG, def
 		kanakku/caddy-web:$(IMAGE_TAG) caddy version
 	caps="$$(docker run --rm kanakku/caddy-web:$(IMAGE_TAG) getcap /usr/bin/caddy)"; \
 		test -z "$$caps" || { echo "caddy has file capabilities: $$caps"; exit 1; }
+
+# --- Security scans (SEC-11, MNT-05, SR-29, SECURITY 9) ---
+# Needs gitleaks and trivy on PATH (see README), Docker, and the web dependencies
+# (`pnpm install --frozen-lockfile`). `scan` builds the images first, so trivy scans what the
+# source builds now. The steps run in order and the first failure stops the scan. No step is
+# skipped: a missing tool, no network, or an empty report fails the scan.
+#   1. documents/security-exceptions.md: every row complete, none expired.
+#   2. pip-audit on the locked production set. `uv export` has already resolved it and
+#      pinned every hash, so --disable-pip audits exactly those pins and needs no venv or
+#      resolver. --no-emit-project leaves out `-e .`, the project itself. The ignore list is
+#      the unexpired exception IDs, and the script prints nothing if its own check fails.
+#   3. pnpm audit of the production web dependencies.
+#   4. Bandit on the backend source.
+#   5. gitleaks on the whole git history (.gitleaks.toml lists the fake test credentials).
+#   6. trivy on both images. It reads them through the Docker socket. Its ignore file holds
+#      the same unexpired exception IDs (and is empty when there are none). trivy scans both
+#      images before the step fails, so one run lists every finding.
+#   7. Licences: pip-licenses on a fresh environment with the production extras only (no dev
+#      group) and `pnpm -r licenses` on the production web dependencies of every workspace
+#      package (without -r, pnpm reads only the empty root package and prints `{}`).
+#      check_licenses.py fails on any AGPL package and on an empty or unreadable report.
+SCAN_IMAGES := kanakku/api:$(IMAGE_TAG) kanakku/caddy-web:$(IMAGE_TAG)
+
+.PHONY: scan
+scan: build ## Scan dependencies, source, secrets, images and licences; fail on expired exceptions (needs gitleaks, trivy)
+	$(UV_RUN) python $(INFRA_SCRIPTS)/check_exceptions.py
+	ignore="$$($(UV_RUN) python $(INFRA_SCRIPTS)/check_exceptions.py --pip-audit-args)"; \
+	uv export --directory backend --frozen --no-dev --all-extras --no-emit-project --format requirements-txt \
+		| $(UV_RUN) pip-audit -r /dev/stdin --strict --disable-pip $$ignore
+	pnpm audit --prod --audit-level high
+	$(UV_RUN) bandit -r src -q
+	gitleaks detect --no-banner --redact
+	ignorefile="$$(mktemp)"; trap 'rm -f "$$ignorefile"' EXIT; \
+	$(UV_RUN) python $(INFRA_SCRIPTS)/check_exceptions.py --ids > "$$ignorefile"; \
+	rc=0; for image in $(SCAN_IMAGES); do \
+		trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+			--ignorefile "$$ignorefile" "$$image" || rc=1; \
+	done; exit $$rc
+	dir="$$(mktemp -d)"; trap 'rm -rf "$$dir"' EXIT; \
+	UV_PROJECT_ENVIRONMENT="$$dir/venv" uv sync --directory backend --frozen --no-dev --all-extras --no-install-project; \
+	$(UV_RUN) pip-licenses --python "$$dir/venv/bin/python" --from=mixed --format=json > "$$dir/pip.json"; \
+	pnpm -r licenses list --prod --json > "$$dir/pnpm.json"; \
+	$(UV_RUN) python $(INFRA_SCRIPTS)/check_licenses.py --pip "$$dir/pip.json" --pnpm "$$dir/pnpm.json"

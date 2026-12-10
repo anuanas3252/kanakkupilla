@@ -30,6 +30,14 @@ RUN pnpm --filter web build
 # --- Runtime ---
 FROM caddy:2@sha256:05d7be1eb161002c57802c6e55758fb833decec4de0ad085a91306d42c7dba41 AS runtime
 
+# The base is pinned by digest (SR-29), but a pinned layer ages. The first `make scan` found HIGH
+# Alpine advisories (busybox, openssl) in this layer whose fixes were already in the Alpine
+# repositories, and the newest caddy:2 had no newer layer. Upgrading the installed packages is the
+# documented trade-off: this one layer is not reproducible from the digest alone. It upgrades
+# only what Alpine has already fixed. The next base-image bump should make it a no-op. Keep it,
+# because it also covers fixes that appear between bumps. `make scan` checks the result.
+RUN apk upgrade --no-cache
+
 COPY --chmod=0644 infra/caddy/Caddyfile /etc/caddy/Caddyfile
 # The bundle stays owned by root, so the Caddy user cannot change it.
 COPY --from=web-build --chmod=a+rX,go-w /repo/apps/web/dist /srv

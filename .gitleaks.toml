@@ -1,0 +1,48 @@
+# gitleaks configuration (SR-10, SEC-11). `make scan` runs `gitleaks detect` over the whole
+# git history, so an allowlist entry hides a finding in every commit, not only in the latest one.
+# Keep each entry as narrow as it can be: name the file, and name the value when one value is
+# the only thing that needs to pass. Never allowlist a directory of real code, a rule, or a
+# whole file type. A new fake credential in a test needs its own entry here.
+
+title = "Kanakkupilla gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# The identity tests and their factory hold fake credentials on purpose: a fake owner password,
+# the RFC 6238 test secret, and recovery-code and TOTP vectors. They are listed by path (ruling
+# T31). Gitleaks skips a file that a global path entry names, so nothing in these files is
+# scanned. tests/factories/identity.py is created by a later task. The path is listed now so
+# that the file passes the scan from its first commit.
+[[allowlists]]
+description = "Fake credentials in the identity test factory and the identity unit tests"
+paths = [
+    '''^backend/tests/factories/identity\.py$''',
+    '''^backend/tests/unit/identity/''',
+]
+
+# Fake values elsewhere. These are allowlists of the generic-api-key rule, the only rule that
+# fires on them, and each needs BOTH the file and the exact value. They must stay rule
+# allowlists: a global allowlist with `paths` makes gitleaks skip the whole file before it
+# scans, whatever `condition` says. With these entries the same file still fails the scan for
+# any other secret.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Fake token in the log redaction test"
+condition = "AND"
+paths = ['''^backend/tests/unit/platform/test_logging\.py$''']
+regexes = ['''^sk-live-SECRET-0123456789$''']
+
+[[rules.allowlists]]
+description = "Fake database password in the settings test"
+condition = "AND"
+paths = ['''^backend/tests/unit/platform/test_config\.py$''']
+regexes = ['''^Zq7-VkxRw-hunter-2$''']
+
+[[rules.allowlists]]
+description = "RFC 6238 Appendix B test secret quoted in the M0 plan"
+condition = "AND"
+paths = ['''^documents/plans/M0-foundation\.md$''']
+regexes = ['''^GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ$''']
