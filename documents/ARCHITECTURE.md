@@ -129,6 +129,10 @@ When two goals conflict, the higher goal wins. The order is an architect call. M
 | AD-32  | FX uses the Frankfurter v2 feed through MCP `get_rates`. It is blended by default, can be pinned to a provider per currency pair, and records the provider on every rate. | architect | v2 covers AED and INR. Recording the provider satisfies GEO-08. |
 | AD-33  | Category, payee, note, tags, country, and external reference are editable labels, and every change is kept in history. Amount, account, date, and currency stay immutable, and changing them is a correction. | owner | Recategorizing and bulk review (DAY-01, DAY-04) stay one click, without filling the ledger with reclassification entries. |
 | AD-34  | The CSP keeps no `style-src` and no nonce, so no script may add a `<style>` element. sonner and react-style-singleton (Radix modals) do by default, so `pnpm patch` removes it: sonner's CSS is imported as a stylesheet, and the scroll-lock rules use a constructable stylesheet. `make check-style-injection` guards it ([ADR 0001](adr/0001-sonner-runtime-style-injection.md)). | owner | Keeps SR-24 strict. A patch to maintain costs less than `'unsafe-inline'` or a nonce on a static site. |
+| AD-35  | Every credential change increments `identity.owners.version` under the owner row lock. `identity.open_session` takes the version that sign-in read and refuses a stale one with SQLSTATE `KP003`. The step-up write checks the same version. Lock order is the owner row, then the session rows ([ADR 0002](adr/0002-credential-version-guard.md)). | architect | A sign-in or step-up that checked old credentials must not open a session after a change has revoked the others (SEC-05). |
+| AD-36  | Secret files are mode `0640` in a `0700` directory. `api` and `migrate` read them through the host group (`group_add: [${KANAKKU_SECRETS_GID}]`). `postgres` copies them as root into a tmpfs. `make up` checks the permissions first ([ADR 0003](adr/0003-secret-file-access-on-native-docker.md)). | architect | Compose ignores `uid`, `gid` and `mode` for file secrets, so a `0600` file is unreadable on a native Docker Engine. |
+| AD-37  | Every `kanakku/` image has `pull_policy: never`, and the Compose policy check enforces it. Only `make build` makes these images ([ADR 0004](adr/0004-image-provenance.md)). | architect | A pull from Docker Hub would hand the migrator password and the app key to a namespace that the project does not own. |
+| AD-38  | Each job entry point sets and resets the correlation ID per task with a token. A direct caller of a command outside a request runs it in its own context. A test guard fails any test that leaves the correlation ID or the logging state changed ([ADR 0005](adr/0005-correlation-id-context-isolation.md)). | architect | `current_correlation_id()` stores a generated ID in the caller's context. A long-lived caller would otherwise stamp every later audit row with the first ID. |
 
 ## 4. System Overview
 
@@ -228,9 +232,8 @@ kanakkupilla/
 ├── packages/
 │   └── api-client/           # generated: TS types, fetch client, Zod schemas, Query options
 ├── backend/
-│   ├── pyproject.toml        # one package; extras per process: api, ai, worker, documents, backup
+│   ├── pyproject.toml        # one package; extras per process: api, ai, worker, documents, backup; import-linter contracts in [tool.importlinter] (Section 6.3)
 │   ├── uv.lock
-│   ├── .importlinter         # module boundary contracts (Section 6.3)
 │   ├── alembic/              # migrations, run by kanakku_migrator
 │   ├── src/kanakku/
 │   │   ├── kernel/           # pure shared rules, no I/O
@@ -307,6 +310,8 @@ The rules for each layer are:
 6. `*.tasks` must not import `ledger.public.commands` or any command that posts.
 7. No module except `assistant` imports `langchain`, `langgraph`, or `langfuse` (LC-01).
 
+The contracts live in `[tool.importlinter]` of `backend/pyproject.toml`. There is no separate `.importlinter` file. Since M0 there are five: `kernel-is-pure` (rule 1), `platform-imports-no-module` (rule 2, in the form "`platform` imports no module and no entrypoint"), `identity-layers` (rule 4), `domain-has-no-io` (Section 6.2), and `sr18-outbound-http` (SR-18). Rule 3 has no contract. `backend/tests/architecture/test_boundaries.py` checks it, because import-linter cannot say "only through `<module>.public`" for every module. Rules 5 to 7 arrive with the modules they guard. grimp reduces an external import to its top-level package, so a contract cannot forbid `urllib.request` or `http.client` without also forbidding `urllib.parse`. `backend/tests/architecture/test_outbound_http.py` scans for those two modules and for `aiohttp` (SR-18).
+
 ### 6.4 Shared code catalogue (one implementation each)
 
 | **Concern**                  | **Location**                    | **Used by**                                  |
@@ -339,7 +344,7 @@ The rules for each layer are:
 | `worker.py`      | Celery app. The queue comes from the command line.                          |
 | `dispatcher.py`  | Outbox fan-out and job publishing loop.                                    |
 | `beat.py`        | Celery Beat with one schedule: `scan_schedules` every 60 seconds.            |
-| `cli.py`         | `create-owner`, `approve-provider`, `reindex`, `maintenance on/off`, `verify-ledger`. |
+| `cli.py`         | `create-owner`, `revoke-sessions`, `approve-provider`, `reindex`, `maintenance on/off`, `verify-ledger`. M0 builds `create-owner`, `revoke-sessions` and `maintenance`. The CLI runs as `kanakku_migrator` through the `migrate` service (`make create-owner`, `make maintenance-on`). |
 
 ## 7. Data Architecture
 
@@ -500,7 +505,7 @@ One database, `kanakku`, with one schema per module: `identity`, `ledger`, `curr
 
 1. Claim the job: `UPDATE ... SET status='running', lease_until=... WHERE id=$1 AND (status='queued' OR lease_until < now()) RETURNING *`.
 2. If no row comes back, the message is a duplicate. Acknowledge it and stop.
-3. Run the handler with the job's owner as the RLS context.
+3. Run the handler with the job's owner as the RLS context, and with the job's `correlation_id` as the correlation ID. The wrapper sets the ID with a token at the start of each task and resets it at the end (AD-38).
 4. In one transaction, save the durable result and set `succeeded`.
 5. Acknowledge the message.
 
@@ -574,16 +579,20 @@ Failures are classified as retryable (back off and requeue), permanent (`failed`
 
 ### 7.8 Row-level security (AD-02)
 
-- Every owned table has `ENABLE` and `FORCE ROW LEVEL SECURITY`, with the policy `owner_id = current_setting('app.owner_id', true)::uuid`.
-- If the setting is missing, no rows match. The policy fails closed.
+- Every owned table has `ENABLE` and `FORCE ROW LEVEL SECURITY`, with one policy, `owner_isolation`: `USING (owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid)` and the same expression as `WITH CHECK`. For `identity.owners` the column is `id`. Only `owner_rls_statements` and `apply_owner_rls` in `backend/src/kanakku/platform/db/migration_helpers.py` write this SQL, and every migration that creates an owned table calls them.
+- If the setting is missing or empty, no rows match, and no row can be inserted. The policy fails closed. `NULLIF` is there because a pooled connection keeps `app.owner_id` as an empty string after the transaction that set it. Without `NULLIF`, the cast `''::uuid` would raise `invalid input syntax for type uuid` instead of matching nothing. With it, the predicate becomes `owner_id = NULL`, which is never true. A unit of work with no principal sets the empty string (`platform/db/uow.py`), never a stand-in owner.
+- Tables that hold no owner data have no `owner_id` and no policy. They are listed in `NON_OWNED_TABLES` (same file), and a guard test fails if a listed table has an `owner_id` column. M0 lists two: `ops.maintenance` and `identity.signin_attempts`. The sign-in log has no owner because it records attempts before any owner is known, and no runtime role has a grant on it: only the identity definer functions read and write it.
 - One exception: product-help chunks (AD-28) have `owner_id IS NULL` and `visibility = 'system'`. The `documents.chunks` policy also allows those rows. They contain no private data.
 - The unit of work runs `SET LOCAL app.owner_id` from a `Principal` object. Only two code paths can create a `Principal`:
   - session validation, for requests
   - `Principal.for_job(job_row)`, for workers
   
   Code never builds one from request input, model input, or tool arguments (PRV-04).
-- With `FORCE`, views owned by the migrator still filter by the session owner. The `reporting_ai` views are therefore safe to grant to `kanakku_ai`.
 - Only `kanakku_migrator` and `kanakku_backup` have `BYPASSRLS`. Migrations and `pg_dump` need it.
+- **Views and definer functions do not inherit this protection.** `FORCE` does not help here, because PostgreSQL tests `BYPASSRLS` before `FORCE`.
+  - A plain view reads its tables with the rights of the view owner. The migrator owns every object that a migration creates, and it has `BYPASSRLS`. So a migrator-owned view returns the rows of every owner. A materialised view has no RLS at all and stores the rows of every owner.
+  - A `SECURITY DEFINER` function owned by the migrator runs with RLS off, so `WITH CHECK` never fires inside it. Each function (`ledger.post*`, and the identity sign-in functions of M0) compares `owner_id` with `app.owner_id` itself and raises `42501` on a mismatch. This is part of "validates every argument" in SR-08. The tests of each function must show that a scope for another owner is refused.
+  - M0 has no view. The guard `find_unreviewed_views` (`backend/tests/integration/db/guards.py`) fails on any view or materialised view in a module schema that is not in `ALLOWED_VIEWS`. Before the first view ships (`documents.searchable_chunks` in M4, `reporting_ai` in M4), an ADR must settle three things: the view owner (for example a `NOLOGIN` role without `BYPASSRLS` that holds `SELECT` on the base tables), `security_invoker`, and an explicit owner predicate in the view. Until that ADR exists, do not assume that a `reporting_ai` view is safe to grant to `kanakku_ai`.
 
 ### 7.9 Migrations
 
@@ -723,7 +732,7 @@ Voice uses the same graph. The voice stack sends only finalized transcript event
 
 ### 8.9 Logout
 
-1. `POST /api/v1/auth/logout` revokes the session row.
+1. `POST /api/v1/auth/sign-out` revokes the session row, audits `auth.signout`, and clears the cookie (`Max-Age=0`). It is the one unsafe route that still works in maintenance mode.
 2. Every SSE stream re-checks its session on each heartbeat (15 seconds) and closes when the session is revoked.
 3. The client:
    - closes EventSource and WebRTC
@@ -882,17 +891,19 @@ The home machine opens no inbound port to the internet in either phase.
 
 - **Owner account.** Created with `cli.py create-owner`. There is no sign-up route (AD-23).
 - **Password.** Argon2id with `argon2-cffi` (SEC-04).
-- **MFA.** TOTP is required at sign-in. The TOTP secret is encrypted with AES-GCM using the app key. Ten single-use recovery codes are stored as Argon2id hashes.
+- **MFA.** Sign-in needs a TOTP code or one unused recovery code. The TOTP secret is encrypted with AES-GCM under a subkey of the app key (Section 11.5). Ten single-use recovery codes are stored as Argon2id hashes. A TOTP step can be used once, at sign-in or at step-up, and a used step cannot be replayed.
+- **Before a session exists**, the API reaches the identity tables only through `SECURITY DEFINER` functions that `kanakku_api` may execute and nothing else may: `identity.signin_lookup`, `signin_throttle_state`, `record_signin_failure`, `signin_recovery_codes`, `open_session`, and `resolve_session`. Their expected refusals have their own SQLSTATE: `KP001` (TOTP step already used), `KP002` (recovery code already used), and `KP003` (the credentials changed after sign-in read them, AD-35). The API turns all three into the one error `Sign-in failed.`, after it records the failure.
 - **Session.**
   - An opaque 256-bit token in cookie `__Host-kp_session` with `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`.
   - The database stores only its SHA-256 hash.
-  - Default timeouts: 30 minutes idle and 12 hours absolute. Both are configurable.
-  - Changing the password, MFA, or recovery codes revokes all other sessions (SEC-05).
-- **Step-up.** Password and TOTP again for export, provider approval, MFA change, and restore.
+  - Default timeouts: 30 minutes idle and 12 hours absolute. Both are configurable (`KANAKKU_SESSION_IDLE_MINUTES`, `KANAKKU_SESSION_ABSOLUTE_HOURS`). Each request that finds a valid session moves its idle clock.
+  - Changing the password, MFA, or recovery codes revokes all other sessions (SEC-05) and increments the credential version (AD-35). Signing in with a recovery code also revokes all other sessions (ACC-02).
+- **Step-up.** Password and TOTP again. A step-up opens a window of 5 minutes on the current session (`STEP_UP_WINDOW`), and it uses up the TOTP step it matched, so the owner waits for the next code before the next sign-in or step-up. M0 requires it for password change, recovery-code regeneration, and TOTP re-enrolment. Later it also covers export, provider approval, and restore (SR-32).
 - **CSRF.**
-  - A synchronizer token bound to the session, sent in a header.
+  - A token bound to the session, sent in the `X-CSRF-Token` header. It is `base64url(HMAC-SHA256(csrf key, session token))` without padding. The server stores nothing for it and compares in constant time. The csrf key is the app-key subkey with the label `csrf` (Section 11.5).
   - `Origin` must equal the configured origin on every state-changing request (SEC-06).
-- **Throttling.** Sign-in attempts are counted in PostgreSQL with backoff and a security notice (AD-17, SEC-07).
+- **The gate.** One dependency (`platform/web/gate.py`) runs in front of every route except the health routes. For each request it checks, in this order: (1) `Origin` on an unsafe method, which applies to public routes too; (2) the public-route allowlist, which needs no session, and maintenance mode still applies to its unsafe methods (`PUBLIC_ROUTES` holds `POST /api/v1/auth/sign-in`, `GET /health/live`, and `GET /health/ready`; the two health routers are included without the gate, so in practice only sign-in passes this step); (3) the session cookie; (4) the session itself, where a missing, unknown, revoked, idle, or expired session all give the same `401`; (5) the CSRF token on an unsafe method; (6) maintenance mode on an unsafe method, except `POST /api/v1/auth/sign-out`. A route is public by its method and its route template, never by the URL path that the client sent.
+- **Throttling.** Every failed sign-in or step-up in the last 15 minutes counts, whatever login was typed. The first 5 failures cost nothing. Failure 6 waits 1 second, and the wait doubles with each further failure, up to 900 seconds. The count lives in PostgreSQL (`identity.signin_attempts`, which stores a keyed hash of the login, never the text). A throttled attempt gets `429` with `Retry-After`, and it is audited but not counted. M0 writes an audit event for each failure. The security notice that PRD NOT-04 asks for arrives with the notifications module in M2 (DELIVERY Appendix C) (AD-17, SEC-07).
 
 ### 11.3 Authorization
 
@@ -904,7 +915,7 @@ The home machine opens no inbound port to the internet in either phase.
 | **Role**             | **Rights**                                                                                                                 |
 |----------------------|----------------------------------------------------------------------------------------------------------------------------|
 | `kanakku_migrator`   | Owns schemas and objects. Runs DDL. `BYPASSRLS`. Used only by `migrate` and admin CLI.                                      |
-| `kanakku_api`        | DML on finance tables except posted ledger rows. `EXECUTE` on `ledger.post*`. Column grants on `ai.drafts`. `INSERT` on `audit.events`. |
+| `kanakku_api`        | DML on finance tables except posted ledger rows. `EXECUTE` on `ledger.post*` and on the six `identity` sign-in and session functions (Section 11.2). Column grants on `ai.drafts` and on the credential columns of `identity.owners` and `identity.sessions`. `INSERT` on `audit.events`. |
 | `kanakku_ai`         | `SELECT` on `reporting_ai` views and `documents.searchable_chunks`. DML on the `ai` schema. Nothing else (SEC-14).           |
 | `kanakku_indexer`    | Document state, extractions, chunks, embeddings. `EXECUTE` on the index-creation function.                                  |
 | `kanakku_worker`     | Import staging, notifications, job state. No ledger write rights.                                                           |
@@ -919,8 +930,14 @@ The home machine opens no inbound port to the internet in either phase.
 ### 11.5 Secrets and encryption
 
 - **Secrets.**
-  - Compose secrets are files under `infra/secrets/` (git-ignored, mode `0600`), created by `infra/scripts/setup-secrets` (CMP-04).
-  - They cover one password per database role, the app encryption key, VAPID keys, SeaweedFS keys, the off-site S3 credentials and restic password (`backup-runner` only), and Langfuse keys.
+  - Compose secrets are files under `infra/secrets/<env>/` (git-ignored), created by `infra/scripts/setup_secrets.py` (`make setup-secrets`, CMP-04). The directory is mode `0700` and each file is mode `0640` (AD-36).
+  - Compose mounts a file secret with its host owner, group and mode, and ignores `uid`, `gid` and `mode` for file secrets. So a container user reads a file only through the normal permission bits. `api` and `migrate` run as uid 10001 and join the file group with `group_add: [${KANAKKU_SECRETS_GID}]`, which the env file sets to `id -g` of the user who ran the setup. `postgres` starts as root, copies its secrets into the tmpfs `/run/kanakku-secrets` (owner `postgres`, files `0400`), and then drops privileges (`infra/postgres/entrypoint.sh`). The `0700` directory keeps other host users out. Before `make up` and `make dev` start a stack, `infra/scripts/check_secret_access.py` applies these rules to the real files and stops with the fix if a service could not read one.
+  - They cover one password per database role, the app encryption key, VAPID keys, SeaweedFS keys, the off-site S3 credentials and restic password (`backup-runner` only), and Langfuse keys. M0 creates the superuser password, the seven role passwords, and the app key.
+  - **Key hierarchy.** The app key file holds lines of the form `<version>:<base64 of 32 bytes>`. The highest version is the current one, and older versions stay readable until their data is sealed again. A ring key never serves two purposes. Each purpose derives its own 32-byte subkey with HKDF-SHA256, with no salt and `info = "kanakku/" + label` (`derive_key` in `platform/security/crypto.py`). The labels in use are:
+    - `seal`: the AES-256-GCM key for sealed fields. It is derived from each ring key, so every key version has its own. A sealed blob is one version byte, a 12-byte random nonce, then the ciphertext and the 16-byte tag. The caller must pass non-empty associated data that binds the blob to its owner and field (for example `owner_id.bytes + b"/totp"`).
+    - `csrf`: the HMAC key of the CSRF token (Section 11.2). It is derived from the current key.
+    - `login-fingerprint`: the HMAC-SHA256 key that turns a typed login into the 32-byte hash stored in `identity.signin_attempts`. It is keyed so that a password typed into the login field cannot be recovered from a backup with a dictionary. It is derived from the current key.
+    - `csrf` and `login-fingerprint` follow the current key, so a new key version changes them. A CSRF token issued earlier no longer matches (`GET /api/v1/auth/session` returns a new one), and old login fingerprints no longer match new ones. A new label needs a line here.
   - Keep the app encryption key and the restic password in an offline copy too, such as a password manager. Never store them inside the backup they protect (RCV-03).
 - **At rest.**
   - Full-disk encryption on the host is required.
@@ -973,6 +990,9 @@ The home machine opens no inbound port to the internet in either phase.
 |------------------------|----------|----------------------------------------------------------|
 | `ValidationFailed`     | 422      | Bad field. Includes `errors[]` with field paths.         |
 | `IdempotencyKeyReused` | 422      | Same key, different request.                             |
+| `Unauthenticated`      | 401      | No valid session, or a failed sign-in (`Sign-in failed.`, one message for every cause). |
+| `StepUpRequired`       | 401      | The action needs a step-up in the last 5 minutes (`step_up_required`). |
+| `Forbidden`            | 403      | Only for a failed CSRF or `Origin` check (`csrf_failed`, `origin_mismatch`). A record that is not yours is `NotFound`. |
 | `NotFound`             | 404      | Missing, or not owned.                                   |
 | `Conflict`             | 409      | Stale `If-Match`, second reversal, stale draft version.  |
 | `PreconditionRequired` | 428      | Update without `If-Match`.                               |
