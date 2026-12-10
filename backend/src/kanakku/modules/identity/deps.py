@@ -7,12 +7,15 @@ it with `Depends(get_identity_deps)` and passes it to a command.
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Final
+from uuid import UUID
 
 from fastapi import Request
 
 from kanakku.kernel.clock import Clock
+from kanakku.kernel.errors import Unauthenticated
 from kanakku.platform.db.uow import UowFactory
 from kanakku.platform.security.crypto import KEY_SIZE, Sealer
+from kanakku.platform.security.principal import Principal
 
 _ONE_SECOND: Final = timedelta(seconds=1)
 
@@ -57,3 +60,14 @@ def get_identity_deps(request: Request) -> IdentityDeps:
         message = "app.state.identity is not an IdentityDeps"
         raise TypeError(message)
     return deps
+
+
+def session_id_of(principal: Principal) -> UUID:
+    """The session a request runs in. A principal without one is not a session's.
+
+    A session principal always has a session ID; a job principal has none and never
+    reaches a session route, so for it this is the same 401 as no session at all.
+    """
+    if principal.session_id is None:
+        raise Unauthenticated()
+    return principal.session_id

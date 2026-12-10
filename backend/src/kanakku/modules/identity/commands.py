@@ -1,4 +1,5 @@
-"""Identity commands: sign-in (Task 18) and the admin part (Task 16).
+"""Identity commands: sign-in (Task 18), the session commands (Task 19), and the admin
+part (Task 16).
 
 Sign-in
 -------
@@ -28,6 +29,41 @@ Every refusal in steps 3 to 5 records the failure in a transaction of its own (a
 row that the throttle counts and one audit row) and then raises the one error
 `Sign-in failed.`. The session token goes back to the router for the cookie only;
 the database gets its SHA-256 and the client body its CSRF token. Nothing here logs.
+
+Session commands
+----------------
+`sign_out`, `revoke_sessions`, and `step_up` run under the caller's principal, so
+row-level security scopes each statement to the owner. Each writes its audit event in
+the unit of work of its change (`auth.signout`, `auth.sessions_revoked`,
+`auth.step_up`; the details are labels and a count, never a secret) and touches only
+`identity.sessions` and the audit table, except `step_up`, which first uses up a TOTP
+step on `identity.owners`.
+
+Lock order. `identity.open_session` locks the owner row and then the owner's sessions,
+and the gate's `resolve_session` runs in a transaction of its own. A command that
+holds a session row lock must never go on to update the owner row. `step_up` takes
+the owner row first (`advance_totp_step`) and the session row second; `sign_out` and
+`revoke_sessions` never touch the owner row. Each transaction is short, and no Argon2
+work runs inside one.
+
+`step_up` is sign-in's second half (password, then TOTP) for a session that exists:
+
+1. A password over 1,024 characters after NFKC gets 422 `too_long`, before any I/O.
+2. One read-only unit of work reads the throttle (the same `_throttle_wait` as
+   sign-in; failures of sign-in and step-up count together) and the owner's
+   credentials. A throttled step-up is audited as `throttled` and gets 429 with
+   `Retry-After`; it is not a wrong code and is not counted.
+3. The password is verified outside any transaction, then the TOTP code against the
+   owner's last step (`match_totp_step` and `totp_aad`, as sign-in does). The code is
+   checked only after the password matched: step-up does no extra Argon2 work on any
+   path, so it costs exactly one verify.
+4. A bad password or code records `stepup_failed` in a transaction of its own, then
+   raises the same `Sign-in failed.` as sign-in.
+5. One transaction uses up the TOTP step (it must be above the last one used, as at
+   sign-in, so a step-up code cannot be replayed and cannot be used to sign in), sets
+   `step_up_at` on the current session, and writes the audit event. If another request
+   used the step first, that is the same failure as a wrong code. If the session was
+   revoked meanwhile, nothing is written and the answer is 401.
 
 Admin commands
 --------------
@@ -59,10 +95,15 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from kanakku.kernel.clock import Clock
-from kanakku.kernel.errors import Conflict, FieldError, ValidationFailed
+from kanakku.kernel.errors import (
+    Conflict,
+    FieldError,
+    Unauthenticated,
+    ValidationFailed,
+)
 from kanakku.kernel.ids import new_id
 from kanakku.modules.identity import models, repository
-from kanakku.modules.identity.deps import IdentityDeps
+from kanakku.modules.identity.deps import IdentityDeps, session_id_of
 from kanakku.modules.identity.domain.login import (
     fold_login,
     is_valid_login,
@@ -97,7 +138,11 @@ from kanakku.modules.identity.errors import (
     sign_in_failed,
     too_many_attempts,
 )
-from kanakku.modules.identity.public.schemas import SessionView, SignInRequest
+from kanakku.modules.identity.public.schemas import (
+    SessionView,
+    SignInRequest,
+    StepUpRequest,
+)
 from kanakku.modules.identity.repository import (
     FailureReason,
     OwnerCredentials,
@@ -109,6 +154,7 @@ from kanakku.platform.db.maintenance import set_maintenance
 from kanakku.platform.db.uow import UnitOfWork, UowFactory
 from kanakku.platform.security.crypto import Sealer
 from kanakku.platform.security.csrf import csrf_token_for
+from kanakku.platform.security.principal import Principal
 from kanakku.platform.security.session import hash_session_token, new_session_token
 from kanakku.platform.telemetry.correlation import current_correlation_id
 
@@ -141,12 +187,14 @@ class _SecondFactor:
 
 @dataclass(frozen=True, slots=True)
 class _Attempt:
-    """One sign-in attempt: its time, its login fingerprint, and its correlation ID."""
+    """One sign-in or step-up attempt: its time, its login fingerprint, and its
+    correlation ID. A step-up has the `principal` of its session; a sign-in has none."""
 
     deps: IdentityDeps
     at: datetime
     login_hash: bytes = field(repr=False)
     correlation_id: str
+    principal: Principal | None = None
 
     def record_failure(self, reason: FailureReason) -> None:
         """Write the failure in a transaction of its own, so it stays when we raise."""
@@ -158,9 +206,20 @@ class _Attempt:
             audit_id=new_id(),
             correlation_id=self.correlation_id,
         )
-        with self.deps.uow(None) as unit:
+        with self.deps.uow(self.principal) as unit:
             repository.record_signin_failure(unit, failure)
             unit.commit()
+
+
+def _throttle_wait(unit: UnitOfWork, at: datetime) -> int:
+    """The seconds an attempt at `at` must wait: 0, or the throttle's `Retry-After`.
+
+    Sign-in and step-up share this, so a failure of either counts for both.
+    """
+    state = repository.throttle_state(unit, since=at - THROTTLE_WINDOW)
+    return retry_after_seconds(
+        failures=state.failures, last_failure_at=state.last_failure_at, now=at
+    )
 
 
 def _second_factor(
@@ -214,12 +273,7 @@ def sign_in(
     )
 
     with deps.uow(None) as unit:
-        state = repository.throttle_state(unit, since=attempt.at - THROTTLE_WINDOW)
-        wait = retry_after_seconds(
-            failures=state.failures,
-            last_failure_at=state.last_failure_at,
-            now=attempt.at,
-        )
+        wait = _throttle_wait(unit, attempt.at)
         owner = None
         if wait == 0 and is_valid_login(login):
             owner = repository.signin_lookup(unit, login)
@@ -271,6 +325,125 @@ def sign_in(
             step_up_valid_until=None,
         ),
     )
+
+
+# --- Sessions -------------------------------------------------------------------------
+
+
+def sign_out(deps: IdentityDeps, principal: Principal) -> None:
+    """Revoke the caller's session and audit it (`auth.signout`).
+
+    A session that was revoked between the gate and here is already signed out: that
+    is not an error, and it writes no second event.
+    """
+    session_id = session_id_of(principal)
+    at = deps.clock.now()
+    with deps.uow(principal) as unit:
+        revoked = repository.revoke_session(
+            unit, owner_id=principal.owner_id, session_id=session_id, at=at
+        )
+        if revoked:
+            write_audit(
+                unit,
+                action="auth.signout",
+                object_type="identity.session",
+                object_id=session_id,
+            )
+        unit.commit()
+
+
+def revoke_sessions(
+    deps: IdentityDeps, principal: Principal, *, keep_current: bool
+) -> int:
+    """Revoke the owner's sessions that are not revoked yet, and return how many.
+
+    With `keep_current` the caller's own session stays. One event is audited
+    (`auth.sessions_revoked`, with the count and the flag), whatever the count.
+    """
+    session_id = session_id_of(principal)
+    at = deps.clock.now()
+    with deps.uow(principal) as unit:
+        count = repository.revoke_sessions(
+            unit,
+            owner_id=principal.owner_id,
+            at=at,
+            keep=session_id if keep_current else None,
+        )
+        write_audit(
+            unit,
+            action="auth.sessions_revoked",
+            object_type="identity.session",
+            details={"count": count, "keep_current": keep_current},
+        )
+        unit.commit()
+    return count
+
+
+def step_up(deps: IdentityDeps, principal: Principal, req: StepUpRequest) -> None:
+    """Check the owner's password and TOTP code again and open the step-up window.
+
+    Raise `ValidationFailed` (`too_long`) for an oversized password, `RateLimited` for
+    a throttled attempt, `Unauthenticated("Sign-in failed.")` for a wrong password or
+    code (recorded as `stepup_failed`, which counts for the throttle), and a plain
+    `Unauthenticated` when the session ended meanwhile. See the module docstring.
+    """
+    validate_password_length(req.password, field="password")
+    session_id = session_id_of(principal)
+    at = deps.clock.now()
+    correlation_id = current_correlation_id()
+
+    with deps.uow(principal) as unit:
+        wait = _throttle_wait(unit, at)
+        credentials = repository.own_credentials(unit, principal.owner_id)
+    if credentials is None:
+        raise Unauthenticated()
+    attempt = _Attempt(
+        deps=deps,
+        at=at,
+        login_hash=login_fingerprint(credentials.login, deps.fingerprint_key),
+        correlation_id=correlation_id,
+        principal=principal,
+    )
+    if wait > 0:
+        attempt.record_failure("throttled")
+        raise too_many_attempts(wait)
+
+    # Argon2 runs outside any transaction, once. The code is checked only after it.
+    step = None
+    if verify_password(credentials.password_hash, req.password):
+        secret = deps.sealer.open(
+            credentials.totp_secret_ct, aad=totp_aad(principal.owner_id)
+        )
+        step = match_totp_step(
+            secret.decode("ascii"),
+            req.totp_code,
+            now=at,
+            last_used_step=credentials.totp_last_step,
+        )
+    if step is None:
+        attempt.record_failure("stepup_failed")
+        raise sign_in_failed()
+
+    with deps.uow(principal) as unit:
+        # The owner row first (lock order), and the step check is part of the write.
+        if repository.advance_totp_step(unit, owner_id=principal.owner_id, step=step):
+            if not repository.mark_step_up(
+                unit, owner_id=principal.owner_id, session_id=session_id, at=at
+            ):
+                # The session was revoked meanwhile. Leaving the block rolls back the
+                # step as well, so the code stays unused.
+                raise Unauthenticated()
+            write_audit(
+                unit,
+                action="auth.step_up",
+                object_type="identity.session",
+                object_id=session_id,
+            )
+            unit.commit()
+            return
+    # Another request used this step first: the same failure as a wrong code.
+    attempt.record_failure("stepup_failed")
+    raise sign_in_failed()
 
 
 # --- Admin ----------------------------------------------------------------------------

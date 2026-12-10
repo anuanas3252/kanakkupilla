@@ -1,4 +1,5 @@
-"""Identity SQL (ARCHITECTURE 6.2): calls to the sign-in functions of migration 0003.
+"""Identity SQL (ARCHITECTURE 6.2): calls to the sign-in functions of migration 0003,
+and the session queries that run under a principal.
 
 Sign-in runs before any principal exists, so it works through the SECURITY DEFINER
 functions `identity.signin_lookup`, `signin_throttle_state`, `record_signin_failure`,
@@ -6,18 +7,25 @@ functions `identity.signin_lookup`, `signin_throttle_state`, `record_signin_fail
 else on those rows. Every value is a bound parameter with an explicit type (SR-07). No
 business rule lives here: the caller decides what to call and when.
 
+After sign-in the unit of work carries a principal, and row-level security scopes
+every statement to its owner. The session functions below also name the owner (and the
+session) in their `WHERE`, so a query still holds if the policy were ever wrong. They
+touch only what the role may change: `revoked_at` and `step_up_at` of a session, and
+`totp_last_step` of the owner (step-up uses a TOTP step up like sign-in does).
+
 Every function takes the open unit of work of the caller, which owns the transaction.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
+from kanakku.modules.identity import models
 from kanakku.modules.identity.errors import (
     RECOVERY_CODE_USED,
     TOTP_REPLAY,
@@ -76,6 +84,36 @@ class OwnerCredentials:
     password_hash: str = field(repr=False)
     totp_secret_ct: bytes = field(repr=False)
     totp_last_step: int
+
+
+@dataclass(frozen=True, slots=True)
+class OwnCredentials:
+    """What a step-up checks for the signed-in owner: the login (for the failure log),
+    the password hash, the sealed TOTP secret, and the last TOTP step used."""
+
+    login: str
+    password_hash: str = field(repr=False)
+    totp_secret_ct: bytes = field(repr=False)
+    totp_last_step: int
+
+
+@dataclass(frozen=True, slots=True)
+class OwnSession:
+    """The signed-in session as the session view shows it."""
+
+    login: str
+    absolute_expires_at: datetime
+    step_up_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ListedSession:
+    """A live session of the owner. It has no token and no hash."""
+
+    session_id: UUID
+    created_at: datetime
+    last_seen_at: datetime
+    user_agent_class: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,3 +222,169 @@ def open_session(unit: UnitOfWork, opening: SessionOpening) -> None:
         if getattr(error.orig, "sqlstate", None) in _REFUSALS:
             raise SignInRefused from None
         raise
+
+
+# --- Sessions, under a principal ------------------------------------------------------
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment.astimezone(UTC)
+
+
+def own_session(
+    unit: UnitOfWork, *, owner_id: UUID, session_id: UUID
+) -> OwnSession | None:
+    """The unrevoked session of `owner_id` with its owner's login, or None."""
+    sessions, owners = models.sessions, models.owners
+    row = unit.session.execute(
+        select(owners.c.login, sessions.c.absolute_expires_at, sessions.c.step_up_at)
+        .select_from(sessions.join(owners, owners.c.id == sessions.c.owner_id))
+        .where(
+            sessions.c.id == session_id,
+            sessions.c.owner_id == owner_id,
+            sessions.c.revoked_at.is_(None),
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    step_up_at = row.step_up_at
+    return OwnSession(
+        login=row.login,
+        absolute_expires_at=_utc(row.absolute_expires_at),
+        step_up_at=None if step_up_at is None else _utc(step_up_at),
+    )
+
+
+def live_sessions(
+    unit: UnitOfWork,
+    *,
+    owner_id: UUID,
+    now: datetime,
+    idle: timedelta,
+    limit: int,
+) -> list[ListedSession]:
+    """The owner's sessions that `resolve_session` would still accept at `now`.
+
+    A session is live when it is not revoked, `now` is before its absolute expiry, and
+    `now` is before `last_seen_at + idle` (both strict, as `identity.resolve_session`
+    has it). Newest `last_seen_at` first, at most `limit`.
+    """
+    sessions = models.sessions
+    result = unit.session.execute(
+        select(
+            sessions.c.id,
+            sessions.c.created_at,
+            sessions.c.last_seen_at,
+            sessions.c.user_agent_class,
+        )
+        .where(
+            sessions.c.owner_id == owner_id,
+            sessions.c.revoked_at.is_(None),
+            sessions.c.absolute_expires_at > now,
+            sessions.c.last_seen_at > now - idle,
+        )
+        .order_by(sessions.c.last_seen_at.desc(), sessions.c.id.desc())
+        .limit(limit)
+    )
+    return [
+        ListedSession(
+            session_id=row.id,
+            created_at=_utc(row.created_at),
+            last_seen_at=_utc(row.last_seen_at),
+            user_agent_class=row.user_agent_class,
+        )
+        for row in result
+    ]
+
+
+def revoke_session(
+    unit: UnitOfWork, *, owner_id: UUID, session_id: UUID, at: datetime
+) -> bool:
+    """Revoke one session of `owner_id` that is not revoked yet. True if it was."""
+    sessions = models.sessions
+    result = unit.session.execute(
+        update(sessions)
+        .where(
+            sessions.c.id == session_id,
+            sessions.c.owner_id == owner_id,
+            sessions.c.revoked_at.is_(None),
+        )
+        .values(revoked_at=at)
+        .returning(sessions.c.id)
+    )
+    return result.first() is not None
+
+
+def revoke_sessions(
+    unit: UnitOfWork, *, owner_id: UUID, at: datetime, keep: UUID | None
+) -> int:
+    """Revoke every session of `owner_id` that is not revoked yet, except `keep`.
+
+    A session revoked earlier keeps its time and is not counted. Return the count.
+    """
+    sessions = models.sessions
+    statement = update(sessions).where(
+        sessions.c.owner_id == owner_id, sessions.c.revoked_at.is_(None)
+    )
+    if keep is not None:
+        statement = statement.where(sessions.c.id != keep)
+    result = unit.session.execute(
+        statement.values(revoked_at=at).returning(sessions.c.id)
+    )
+    return len(result.all())
+
+
+def own_credentials(unit: UnitOfWork, owner_id: UUID) -> OwnCredentials | None:
+    """The credentials of the signed-in owner, for a step-up. No row lock."""
+    owners = models.owners
+    row = unit.session.execute(
+        select(
+            owners.c.login,
+            owners.c.password_hash,
+            owners.c.totp_secret_ct,
+            owners.c.totp_last_step,
+        ).where(owners.c.id == owner_id)
+    ).one_or_none()
+    if row is None:
+        return None
+    return OwnCredentials(
+        login=row.login,
+        password_hash=row.password_hash,
+        totp_secret_ct=bytes(row.totp_secret_ct),
+        totp_last_step=row.totp_last_step,
+    )
+
+
+def advance_totp_step(unit: UnitOfWork, *, owner_id: UUID, step: int) -> bool:
+    """Use up TOTP step `step`: True only if it is above the last step used.
+
+    The check and the write are one statement, so two requests with one code cannot
+    both win. It locks the owner row, which sign-in (`identity.open_session`) locks
+    first as well: a command that also changes sessions calls this before it does.
+    """
+    owners = models.owners
+    result = unit.session.execute(
+        update(owners)
+        .where(owners.c.id == owner_id, owners.c.totp_last_step < step)
+        .values(totp_last_step=step)
+        .returning(owners.c.id)
+    )
+    return result.first() is not None
+
+
+def mark_step_up(
+    unit: UnitOfWork, *, owner_id: UUID, session_id: UUID, at: datetime
+) -> bool:
+    """Set `step_up_at` of an unrevoked session of `owner_id`. True if one was set."""
+    sessions = models.sessions
+    result = unit.session.execute(
+        update(sessions)
+        .where(
+            sessions.c.id == session_id,
+            sessions.c.owner_id == owner_id,
+            sessions.c.revoked_at.is_(None),
+        )
+        .values(step_up_at=at)
+        .returning(sessions.c.id)
+    )
+    return result.first() is not None
