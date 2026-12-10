@@ -29,16 +29,17 @@ COPY --from=uv /uv /usr/local/bin/uv
 
 WORKDIR /app
 
-# Dependencies first, so this layer is reused until the lockfile changes. --frozen installs
-# exactly what uv.lock pins (with its hashes) and never re-resolves.
+# Dependencies first, so this layer is reused until the lockfile changes. --locked installs
+# exactly what uv.lock pins (with its hashes), never re-resolves, and fails the build when
+# uv.lock is out of date with pyproject.toml.
 COPY backend/pyproject.toml backend/uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project --extra "$EXTRA"
+RUN uv sync --locked --no-dev --no-install-project --extra "$EXTRA"
 
 # Then the project itself (an editable install that points at /app/src).
 COPY backend/src ./src
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./alembic.ini
-RUN uv sync --frozen --no-dev --extra "$EXTRA" \
+RUN uv sync --locked --no-dev --extra "$EXTRA" \
     && python -m compileall -q ./src \
     && chmod -R a+rX,go-w ./src ./alembic ./alembic.ini
 

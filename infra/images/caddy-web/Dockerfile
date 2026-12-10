@@ -34,8 +34,17 @@ COPY --chmod=0644 infra/caddy/Caddyfile /etc/caddy/Caddyfile
 # The bundle stays owned by root, so the Caddy user cannot change it.
 COPY --from=web-build --chmod=a+rX,go-w /repo/apps/web/dist /srv
 
-# Caddy keeps its certificates in /data and its autosaved config in /config. A named volume
-# copies this ownership when it is first created.
+# Caddy keeps its certificates in /data. /config is used only when persist_config is on, and the
+# Caddyfile turns that off. The upstream caddy:2 declares no VOLUME, so mount named volumes on
+# both paths; a named volume copies this ownership when it is first created.
 RUN chown -R 10002:10002 /data /config
+
+# The upstream image gives /usr/bin/caddy a file capability (cap_net_bind_service). Caddy listens
+# only on 8080 and 8443, so it does not need it. Today the capability is permitted-only (=p), so
+# the exec still works with cap_drop ALL. If a later base adds the effective bit (+ep), the kernel
+# refuses to exec the binary when the bounding set lacks the capability, and the stack cannot
+# start. Remove it either way. `make build` fails if getcap still prints anything. `|| true`
+# covers a base image that already has no capability, because setcap -r then reports an error.
+RUN setcap -r /usr/bin/caddy || true
 
 USER 10002:10002

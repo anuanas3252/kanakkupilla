@@ -17,6 +17,14 @@
 	# Caddy cannot add its local CA to the container's trust store, and it logs an error when it
 	# tries. Trust the CA in the browser once instead (SECURITY, operations checklist).
 	skip_install_trust
+	# Do not autosave the running config, so /config need not be writable. /data (certificates)
+	# stays writable.
+	persist_config off
+	# HTTP/3 needs UDP and compose publishes TCP only. Without this line Caddy still advertises
+	# h3 in the Alt-Svc header.
+	servers {
+		protocols h1 h2
+	}
 }
 
 {$KANAKKU_HOSTNAME} {
@@ -34,6 +42,7 @@
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		-Server
+		-Via
 	}
 
 	handle /api/* {

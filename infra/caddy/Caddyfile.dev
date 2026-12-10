@@ -14,6 +14,10 @@
 	# Caddy cannot add its local CA to the container's trust store, and it logs an error when it
 	# tries. Trust the CA in the browser once instead (SECURITY, operations checklist).
 	skip_install_trust
+	persist_config off
+	servers {
+		protocols h1 h2
+	}
 }
 
 {$KANAKKU_HOSTNAME} {
@@ -30,6 +34,7 @@
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		-Server
+		-Via
 	}
 
 	handle /api/* {
