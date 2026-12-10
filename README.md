@@ -27,7 +27,7 @@ The Python dependencies install themselves on the first `uv run`.
 
 This starts the production stack: the Compose project `kanakku-prod`. Only Caddy publishes ports, and it binds to `127.0.0.1`.
 
-1. Create the secrets. This writes `infra/secrets/prod/` (directory mode 0700, files mode 0600). It never overwrites a file, so it is safe to run again.
+1. Create the secrets. This writes `infra/secrets/prod/` (directory mode 0700, files mode 0640). The files are readable by your group, and the `api` and `migrate` containers join that group to read them. It never overwrites a value, so it is safe to run again, and it sets mode 0640 on files that an older version made with mode 0600.
 
    ```bash
    make setup-secrets ENV=prod
@@ -35,10 +35,11 @@ This starts the production stack: the Compose project `kanakku-prod`. Only Caddy
 
    Keep an offline copy of `infra/secrets/prod/app_encryption_key`. Without it, encrypted data cannot be read. See `documents/runbooks/deploy-phase1.md`.
 
-2. Copy the settings file. The defaults serve `https://kanakku.localhost` and bind to `127.0.0.1`. `infra/compose/env/prod.env` is ignored by Git.
+2. Copy the settings file. The defaults serve `https://kanakku.localhost` and bind to `127.0.0.1`. `infra/compose/env/prod.env` is ignored by Git. Set `KANAKKU_SECRETS_GID` in it to the output of `id -g` (the example has 1000). If it is wrong, `make up` stops and prints the value to use.
 
    ```bash
    cp -n infra/compose/env/prod.env.example infra/compose/env/prod.env
+   id -g
    ```
 
 3. Build the images, then start the stack. `make up` runs the database migrations first, then starts the API and Caddy, and waits until they are healthy.
@@ -85,7 +86,7 @@ cp -n infra/compose/env/dev.env.example infra/compose/env/dev.env
 make dev
 ```
 
-Trust the CA of the development stack in the same way. Its `cp` command takes the development project and files:
+Set `KANAKKU_SECRETS_GID` in `dev.env` in the same way. Trust the CA of the development stack as for production. Its `cp` command takes the development project and files:
 
 ```bash
 docker compose -p kanakku-dev --env-file infra/compose/env/dev.env \
@@ -94,6 +95,20 @@ docker compose -p kanakku-dev --env-file infra/compose/env/dev.env \
 ```
 
 Before you push, run `make ci` (see below).
+
+## Other commands
+
+| Command | What it does |
+|---|---|
+| `make setup-secrets ENV=<dev\|test\|prod>` | creates the missing secret files in `infra/secrets/<env>` and never overwrites a value |
+| `make build` | builds the `kanakku/api` and `kanakku/caddy-web` images and checks them. The stacks never pull these images, so run it before `make up` or `make dev` |
+| `make up` | starts the production stack (`kanakku-prod`): migrate, then `api` and `caddy`, and waits until they are healthy. It first checks that every container can read its secret files |
+| `make dev` | starts the development stack (`kanakku-dev`) in the same way |
+| `make down` | stops the production and development stacks. The data volumes stay |
+| `make migrate` | runs the database migrations of the production stack once, as `kanakku_migrator` |
+| `make create-owner LOGIN=<name>` | creates the single owner. It asks for the password, then shows the authenticator secret and the recovery codes once |
+| `make maintenance-on`, `make maintenance-off` | turns maintenance mode on (optional `REASON="one line"`) or off. While it is on, unsafe requests get `503`, except sign-out |
+| `make gen-client` | exports the OpenAPI document and regenerates the web client in `packages/api-client`. Commit the result |
 
 ## Tests and checks
 
@@ -104,10 +119,10 @@ Run the first block after every change. The Docker blocks start only our own Com
 | `make lint` | ruff on the backend and `infra/scripts`, ESLint, and the raw-colour check |
 | `make typecheck` | mypy strict on the backend, its tests and `infra/scripts`, and `tsc` on the web app |
 | `make boundaries` | the import-linter contracts and the architecture tests |
-| `make lint-infra` | the Compose policy check (published ports, capabilities, networks, pinned images) |
+| `make lint-infra` | the Compose policy check (published ports, capabilities, internal networks, image pinning and `pull_policy: never` for `kanakku/` images, non-root users, health checks) |
 | `make test-unit` | backend unit and tooling tests, then the web unit tests |
 | `make test-property` | Hypothesis tests. None exist until M1 |
-| `make test-contract` | the OpenAPI snapshot, the generated client, and Schemathesis |
+| `make test-contract` | the OpenAPI snapshot, then a check that regenerating the web client changes nothing. The Schemathesis fuzz run is part of `make test-int` |
 | `make test-int` | a fresh PostgreSQL test stack (`kanakku-test`, `127.0.0.1:55432`), then the integration tests, then it removes the stack. `TEST_INT_WORKERS=2` is the default. Raise it with `make test-int TEST_INT_WORKERS=auto` only if Docker has the memory |
 | `make test-e2e` | Playwright with axe against a stack on `127.0.0.1:9443` (`kanakku-e2e`) |
 | `make test-at ID=AT-07` | one acceptance scenario: the Python tests tagged `@pytest.mark.at("AT-07")` and the Playwright tests with `@AT-07` in the title |

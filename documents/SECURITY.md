@@ -14,7 +14,7 @@ This document holds what to protect, the attacks we design against, the **securi
 | **Asset**                                        | **Class (PRD 7.3)** | **Where it lives**                                             |
 |--------------------------------------------------|---------------------|----------------------------------------------------------------|
 | Password hash, TOTP secret, recovery codes, session tokens | Restricted | `identity` schema. TOTP secret encrypted at the application level. |
-| Secrets: DB passwords, app key, VAPID, S3 keys, restic password | Restricted | `infra/secrets/` (mode 0600) and an offline copy               |
+| Secrets: DB passwords, app key, VAPID, S3 keys, restic password | Restricted | `infra/secrets/` (directory 0700, files 0640) and an offline copy |
 | Financial records: postings, balances, loans, remittances | Sensitive   | PostgreSQL                                                     |
 | Documents: receipts, statements, agreements      | Sensitive           | SeaweedFS (bytes), PostgreSQL (metadata, text, chunks)         |
 | AI history: messages, transcripts, drafts, checkpoints | Sensitive     | `ai` schema. Langfuse gets redacted traces only.               |
@@ -53,10 +53,10 @@ Every change follows these rules. Rule IDs are permanent: they are never renumbe
 | **ID** | **Rule**                                                                                                                     | **Enforced by**                         |
 |--------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
 | SR-01  | Owner context comes only from a `Principal`, built by session validation or `Principal.for_job`. Never from request bodies, paths, query strings, prompts, or tool arguments (PRV-04). | Types, review, isolation tests (IT-20) |
-| SR-02  | Every owned table has `owner_id`, `ENABLE` and `FORCE ROW LEVEL SECURITY`, and its policy, all in the migration that creates it (AD-02). | CI test that fails on any owned table without forced RLS |
+| SR-02  | Every owned table has `owner_id`, `ENABLE` and `FORCE ROW LEVEL SECURITY`, and its policy, all in the migration that creates it (AD-02). The policy is `owner_isolation`: `USING (owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid)`, with the same expression as `WITH CHECK`. `NULLIF` makes an empty setting, which a pooled connection keeps after its transaction, match no row instead of raising a cast error. Write it only through `apply_owner_rls` (ARCHITECTURE 7.8). | CI test that fails on any owned table without forced RLS and this exact policy |
 | SR-03  | Routes require authentication by default. Public routes (sign-in, health) are an explicit allowlist in `platform/web`.        | Route inventory test                    |
 | SR-04  | A missing record and another owner's record return the same `404`. Never return `403` in a way that reveals a record exists. | Integration tests                       |
-| SR-05  | Every state-changing request passes the CSRF token and `Origin` checks in shared middleware. No route opts out (SEC-06).      | Middleware test, route inventory test   |
+| SR-05  | Every state-changing request passes the CSRF token and `Origin` checks in the shared gate (`platform/web/gate.py`, a FastAPI dependency that `create_app` puts on every router). No route opts out (SEC-06). A route that is not a FastAPI `APIRoute` would skip the gate, so the route inventory test refuses one. | Gate tests, route inventory test        |
 | SR-32  | Step-up authentication (password and TOTP) for export, provider approval, MFA or recovery change, restore, and `erase-instance`. | Integration tests                    |
 
 ### 3.2 Database
@@ -65,14 +65,14 @@ Every change follows these rules. Rule IDs are permanent: they are never renumbe
 |--------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
 | SR-06  | No runtime role gets `UPDATE` or `DELETE` on `ledger.postings`, `ledger.journal_lines`, `ledger.label_history`, or `audit.events`. Any grant change needs an ADR (LED-04, AUD-02). | Role privilege tests (IT-20) |
 | SR-07  | SQL uses bound parameters only. Dynamic identifiers come from allowlists in code. No f-string, `%`, or `+` SQL building.     | Bandit and ruff rules, review           |
-| SR-08  | Every `SECURITY DEFINER` function sets `search_path`, validates every argument, and is owned by `kanakku_migrator`.          | Migration lint test, review             |
+| SR-08  | Every `SECURITY DEFINER` function sets `search_path` (with `pg_temp` last), validates every argument, is owned by `kanakku_migrator`, and is not executable by `PUBLIC`. It runs with RLS off, so it also decides owner scope itself: it raises `42501` when an owner argument differs from `app.owner_id`, or it returns only the scoped owner's rows (ARCHITECTURE 7.8). | Migration lint test, review             |
 | SR-09  | No runtime role is a superuser, a table owner, or `BYPASSRLS`. Only `kanakku_migrator` and `kanakku_backup` bypass RLS (CMP-05). | Role attribute test                  |
 
 ### 3.3 Secrets and cryptography
 
 | **ID** | **Rule**                                                                                                                     | **Enforced by**                         |
 |--------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
-| SR-10  | Secrets load only through `platform/config` from `/run/secrets`. Never in images, committed env files, client bundles, logs, or error messages (SEC-09, CMP-04). | gitleaks, image scan, review |
+| SR-10  | Secrets load only through `platform/config` from `/run/secrets`. Never in images, committed env files, client bundles, logs, or error messages (SEC-09, CMP-04). Secret files are mode 0640 in a 0700 directory. `api` and `migrate` read them through the host group in `KANAKKU_SECRETS_GID`, and `postgres` copies them as root into a tmpfs (ARCHITECTURE 11.5). Never make them world-readable, and never use `uid`, `gid` or `mode` options for them, because Compose ignores those (AD-36). | gitleaks, image scan, `check_secret_access.py`, review |
 | SR-11  | Use library primitives only: `argon2-cffi`, `cryptography` (AES-GCM), and `secrets` for tokens. No custom crypto, and no `random` for anything secret. | Bandit, review |
 | SR-12  | Compare secrets and tokens with `hmac.compare_digest`. Store only hashes of session tokens and recovery codes.               | Unit tests, review                      |
 
@@ -117,7 +117,7 @@ Every change follows these rules. Rule IDs are permanent: they are never renumbe
 | **ID** | **Rule**                                                                                                                     | **Enforced by**                         |
 |--------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
 | SR-29  | Each new dependency needs:<ul><li>a reason in the change description</li><li>a pinned version with a hash</li><li>an active maintainer</li><li>a license fit for private use: no AGPL in shipped images (for example, use pypdfium2, not PyMuPDF)</li></ul>Prefer the standard library. | Lockfile review, license scan |
-| SR-30  | Containers run as non-root with `cap_drop: [ALL]` and `no-new-privileges`. New services join internal networks only. Only Caddy publishes a port (CMP-03). | Compose lint test |
+| SR-30  | Containers run as non-root with `cap_drop: [ALL]` and `no-new-privileges`. New services join internal networks only. Only Caddy publishes a port (CMP-03). A `kanakku/` image has `pull_policy: never`, and every other image is pinned by digest (AD-37). | Compose lint test (`make lint-infra`) |
 | SR-31  | Errors never return stack traces, SQL, file paths, or internal hostnames to the client.                                       | Error-shape contract tests              |
 
 ## 4. Data Handling by Class

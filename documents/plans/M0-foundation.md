@@ -10,6 +10,8 @@
 
 **Spec:** [documents/DELIVERY.md](../DELIVERY.md), Section 5. It cites [PRD.md](../PRD.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [SECURITY.md](../SECURITY.md), [TEST.md](../TEST.md), [REVIEW.md](../REVIEW.md), and [DESIGN.md](../DESIGN.md). Read DELIVERY Appendix C (calls 7 to 11) before Task 14.
 
+**Build notes.** The build changed a few interfaces, and this plan now shows the built form. Four decisions that came out of M0 are recorded as ADRs: [0002 credential-version guard](../adr/0002-credential-version-guard.md) (Tasks 15, 18, 19, 20), [0003 secret file access on a native Docker Engine](../adr/0003-secret-file-access-on-native-docker.md) (Tasks 8 and 30), [0004 image provenance](../adr/0004-image-provenance.md) (Task 30), and [0005 correlation ID context isolation](../adr/0005-correlation-id-context-isolation.md) (Task 36). The ADR of the CSP and style injection is [0001](../adr/0001-sonner-runtime-style-injection.md).
+
 ## Global Constraints
 
 - **Branch.** Work on `m0-foundation`, created from `dev`.
@@ -29,7 +31,7 @@
   | `kanakku_dispatcher` | LOGIN                                            | `5s`                  |
   | `kanakku_backup`     | LOGIN, BYPASSRLS, member of `pg_read_all_data`   | none                  |
 
-- **RLS.** Every owned table uses `ENABLE` and `FORCE ROW LEVEL SECURITY`, with the policy `owner_isolation` set to `USING (<col> = current_setting('app.owner_id', true)::uuid) WITH CHECK (<same>)`. `<col>` is `owner_id`. For `identity.owners` it is `id`.
+- **RLS.** Every owned table uses `ENABLE` and `FORCE ROW LEVEL SECURITY`, with the policy `owner_isolation` set to `USING (<col> = NULLIF(current_setting('app.owner_id', true), '')::uuid) WITH CHECK (<same>)`. `NULLIF` makes an empty setting, which a pooled connection keeps after its transaction, match no row instead of raising a cast error (ARCHITECTURE 7.8). `<col>` is `owner_id`. For `identity.owners` it is `id`.
 - **Session cookie.** `__Host-kp_session`, with `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`. The token is `secrets.token_urlsafe(32)`. The database stores only `sha256(token)`.
 - **Session timeouts.** 30 minutes idle and 12 hours absolute by default. Set them with `KANAKKU_SESSION_IDLE_MINUTES` and `KANAKKU_SESSION_ABSOLUTE_HOURS`.
 - **Step-up.** It lasts 5 minutes. These actions require it: password change, recovery-code regeneration, and TOTP re-enrolment.
@@ -173,7 +175,7 @@ def test_real_package_has_no_cross_module_violations():
   - `pyproject.toml`:
     - `[project]` named `kanakku`, `requires-python = ">=3.14"`. Base dependencies: `pydantic`, `pydantic-settings`, `sqlalchemy`, `psycopg[binary]`, and `alembic`.
     - Optional extras: `api` (`fastapi`, `uvicorn[standard]`, `argon2-cffi`, `cryptography`, `pyotp`), plus empty `ai`, `worker`, `documents`, and `backup` extras.
-    - Dev group: `pytest`, `pytest-xdist`, `filelock`, `ruff`, `mypy`, `import-linter`, `grimp`, `bandit`, `pip-audit`, `pip-licenses`, `schemathesis`, and `httpx`.
+    - Dev group: `pytest`, `pytest-xdist`, `filelock`, `ruff`, `mypy`, `import-linter`, `grimp`, `bandit`, `pip-audit`, `pip-licenses`, `schemathesis`, and `httpx2`. Starlette's `TestClient` needs `httpx2`, and it warns when only `httpx` is installed.
     - `[project.scripts] kanakku-cli = "kanakku.entrypoints.cli:main"`.
   - Tool configuration:
     - ruff rule sets E, F, I, B, UP, S, SIM, RUF, DTZ, T20, BLE, and PL. Per-file ignore of `S101` under `tests/`.
@@ -182,8 +184,9 @@ def test_real_package_has_no_cross_module_violations():
   - `[tool.importlinter]` with `root_package = "kanakku"` and `include_external_packages = true`. Contracts:
     1. `forbidden`: `kanakku.kernel` must not import `kanakku.platform`, `kanakku.modules`, `kanakku.entrypoints`, `sqlalchemy`, `psycopg`, `fastapi`, `starlette`, `httpx`, or `alembic`.
     2. `forbidden`: `kanakku.platform` must not import `kanakku.modules` or `kanakku.entrypoints`.
-    3. `layers` for `kanakku.modules.identity`: (`router` | `public.commands` | `public.queries`) above (`commands` | `queries`) above (`domain` | `repository`) above `models`.
-    4. `forbidden` (SR-18): `kanakku` must not import `httpx`, `requests`, or `urllib.request`. M3 narrows this to allow `kanakku.platform.http`.
+    3. `layers` for `kanakku.modules.identity`: (`router` | `public.commands` | `public.queries`) above (`commands` | `queries` | `tasks`) above (`domain` | `repository`) above `models`. Every layer is in parentheses, so a layer that does not exist yet is optional.
+    4. `forbidden` (SR-18): `kanakku` must not import `httpx`, `httpx2`, or `requests`. M3 narrows this to allow `kanakku.platform.http`. grimp reduces an external import to its top-level package, so `urllib.request`, `http.client`, and `aiohttp` are checked by an AST scan in `tests/architecture/test_outbound_http.py` instead.
+    5. `forbidden` (ARCHITECTURE 6.2, added in Task 14): the `domain` package of every module must not import `kanakku.platform`, `kanakku.entrypoints`, `sqlalchemy`, `psycopg`, `fastapi`, `starlette`, `httpx`, `httpx2`, `requests`, `alembic`, or `celery`.
   - Implement `boundaries.py` by walking `graph.modules`.
 - [ ] **Step 4: Run the test to see it pass.** Run `cd backend && uv run pytest tests/architecture -v`. Expected: PASS.
 - [ ] **Step 5: Add Makefile targets and verify.**
@@ -489,16 +492,16 @@ git commit -m "feat(platform): add AES-GCM sealing with versioned keys and HKDF"
 
 **Interfaces:**
 - Produces:
-  - `python3 infra/scripts/setup_secrets.py --env {dev,test,prod} [--root infra/secrets]`. It writes `<root>/<env>/` (mode 0700) with mode-0600 files:
+  - `python3 infra/scripts/setup_secrets.py --env {dev,test,prod} [--root infra/secrets]`. It writes `<root>/<env>/` (mode 0700) with mode-0640 files (Task 30 changed this from 0600; see ADR 0003):
     - `pg_superuser_password`
     - `pg_kanakku_migrator_password`, `pg_kanakku_api_password`, `pg_kanakku_ai_password`, `pg_kanakku_indexer_password`, `pg_kanakku_worker_password`, `pg_kanakku_dispatcher_password`, `pg_kanakku_backup_password`
     - `app_encryption_key`
 
-    It never overwrites a file and prints only the names it created. Passwords come from `secrets.token_urlsafe(32)`. The key is `"1:" + base64(os.urandom(32))`.
+    It never overwrites a value, sets mode 0640 on files that already exist, and prints only the names it created. Passwords come from `secrets.token_urlsafe(32)`. The key is `"1:" + base64(os.urandom(32))`.
   - The test stack, Compose project `kanakku-test`, with PostgreSQL on `127.0.0.1:${KANAKKU_TEST_PG_PORT:-55432}`.
 
 - [ ] **Step 1: Write the failing tests** (tooling tests use `tmp_path` and run `main([...])` in-process):
-  - `test_creates_all_files_with_mode_0600`
+  - `test_creates_all_files_with_mode_0640`
   - `test_second_run_does_not_overwrite`: compare contents before and after.
   - `test_key_file_parses_as_key_ring`: `parse_key_ring` from Task 7 returns version 1.
 - [ ] **Step 2: Run the tests to see them fail.** Run `cd backend && uv run pytest tests/tooling/test_setup_secrets.py -v`. Expected: FAIL.
@@ -623,7 +626,7 @@ git commit -m "feat(db): add Alembic baseline with schemas and per-worker test d
 def test_owner_rls_statements_force_rls_and_policy():
     sql = owner_rls_statements("ops.rls_probe")
     assert sql[1] == "ALTER TABLE ops.rls_probe FORCE ROW LEVEL SECURITY"
-    assert "owner_id = current_setting('app.owner_id', true)::uuid" in sql[2]
+    assert "owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid" in sql[2]
 
 def test_owner_rls_statements_reject_bad_identifier():
     with pytest.raises(ValueError):
@@ -803,7 +806,7 @@ git commit -m "feat(platform): add readiness checks and maintenance flag"
 - Produces:
   - `login.py`:
     - `normalize_login(raw: str) -> str`. It raises `ValidationFailed(errors=[FieldError(("login",), "invalid_login", ...)])` when the result does not match the pattern.
-    - `login_fingerprint(normalized: str) -> bytes`, which is SHA-256.
+    - `login_fingerprint(login: str, key: bytes) -> bytes`, which is HMAC-SHA256 of the folded login under `key`. The key is `derive_key(app_key, b"login-fingerprint")`, so a password typed into the login field cannot be found again from a backup with a dictionary (Task 18 changed this from an unkeyed SHA-256).
   - `passwords.py`:
     - `MIN_PASSWORD_LENGTH = 12` and `MAX_PASSWORD_LENGTH = 1024`.
     - `normalize_password(pw: str) -> str`, which applies NFKC.
@@ -909,17 +912,19 @@ git commit -m "feat(identity): add login, password, TOTP, recovery-code, and thr
   - `identity.totp_enrolments`: `id`, `owner_id` (FK, cascade), `secret_ct bytea not null`, `expires_at timestamptz not null`, `consumed_at timestamptz`. RLS.
   - `identity.signin_attempts`: `id uuid pk`, `login_hash bytea not null`, `succeeded boolean not null`, `reason text not null check (reason in ('ok','bad_credentials','bad_code','stepup_failed'))`, `at timestamptz not null`. Index on `(succeeded, at)`. No RLS and no runtime grants.
 - Produces functions. Each is `SECURITY DEFINER`, `SET search_path = pg_catalog, pg_temp`, uses fully qualified names, validates every argument, runs `REVOKE EXECUTE ... FROM PUBLIC`, and has `GRANT EXECUTE ... TO kanakku_api`:
-  - `identity.signin_lookup(p_login text) RETURNS TABLE(owner_id uuid, password_hash text, totp_secret_ct bytea, totp_last_step bigint)`
+  - `identity.signin_lookup(p_login text) RETURNS TABLE(owner_id uuid, password_hash text, totp_secret_ct bytea, totp_last_step bigint, version int)`. Migration `0003` has no `version` column in the result. Migration `0004` (Task 20) adds it, so the caller can pass it back to `open_session` (ADR 0002).
   - `identity.signin_throttle_state(p_since timestamptz) RETURNS TABLE(failures int, last_failure_at timestamptz)`
   - `identity.record_signin_failure(p_attempt_id uuid, p_login_hash bytea, p_reason text, p_at timestamptz, p_audit_id uuid, p_correlation_id text) RETURNS void`
     - The reason must be `bad_credentials`, `bad_code`, `stepup_failed`, or `throttled`.
     - `throttled` writes an audit row only.
     - The audit row goes to the single owner, if one exists. Its action is `auth.signin`, or `auth.step_up` for `stepup_failed`. Its result is `failure` and its details are `{"reason": ...}`.
   - `identity.signin_recovery_codes(p_owner_id uuid) RETURNS TABLE(code_id uuid, code_hash text)`, for unused codes only.
-  - `identity.open_session(p_session_id uuid, p_owner_id uuid, p_token_hash bytea, p_at timestamptz, p_absolute_expires_at timestamptz, p_totp_step bigint, p_recovery_code_id uuid, p_user_agent_class text, p_attempt_id uuid, p_login_hash bytea, p_audit_id uuid, p_correlation_id text) RETURNS void`
+  - `identity.open_session(p_session_id uuid, p_owner_id uuid, p_token_hash bytea, p_at timestamptz, p_absolute_expires_at timestamptz, p_totp_step bigint, p_recovery_code_id uuid, p_user_agent_class text, p_attempt_id uuid, p_login_hash bytea, p_audit_id uuid, p_correlation_id text, p_expected_version int) RETURNS void`. Migration `0003` has no `p_expected_version`. Migration `0004` (Task 20) drops and creates the function with it (ADR 0002).
+    - `p_expected_version` must be a positive integer, or it raises `22023`. After it locks the owner row (`FOR UPDATE`), it raises SQLSTATE `KP003` with the message `credentials_changed` when `identity.owners.version` differs. Nothing is written then.
     - Exactly one of `p_totp_step` and `p_recovery_code_id` must be set.
     - With a TOTP step, it advances `totp_last_step` only while it is less than `p_totp_step`. Otherwise it raises SQLSTATE `KP001` with the message `totp_replay`.
     - With a recovery code, it burns the unused code, or raises `KP002` with `recovery_code_used`. It then revokes all other sessions.
+    - The three expected refusals are `KP001`, `KP002`, and `KP003`. A wrong argument raises `22023`, and an owner scope that names another owner raises `42501`.
     - It inserts the session, a successful attempt, and the audit row `auth.signin` with result `success` and details `{"method": "totp" | "recovery_code"}`.
   - `identity.resolve_session(p_token_hash bytea, p_at timestamptz, p_idle_seconds int) RETURNS TABLE(session_id uuid, owner_id uuid, step_up_at timestamptz)`. It runs `UPDATE ... SET last_seen_at = p_at` where the session is not revoked, `p_at < absolute_expires_at`, and `p_at < last_seen_at + make_interval(secs => p_idle_seconds)`, then returns the row.
 - Produces grants to `kanakku_api`:
@@ -1017,7 +1022,7 @@ git commit -m "feat(cli): add create-owner, revoke-sessions, and maintenance com
     7. For unsafe methods: maintenance gives `Unavailable(retry_after=60)` unless the route is exempt.
   - `current_principal(request: Request) -> Principal`, `STEP_UP_WINDOW: Final = timedelta(minutes=5)`, and `require_step_up(request: Request) -> Principal`, which raises `StepUpRequired`.
 
-- [ ] **Step 1: Write the failing tests.** The module-local fixtures `client` and `signed_client` build `create_app(dependencies=[Depends(security_gate)])` with test routes `GET /api/v1/probe` and `POST /api/v1/probe`, plus a stub `POST /api/v1/auth/sign-in` (the real route arrives in Task 18). They also set up a seeded owner and a session opened through `identity.open_session`. The clock is `FixedClock(2026-12-10T10:00:00Z)` and the client is `TestClient(base_url="https://kanakku.test")`.
+- [ ] **Step 1: Write the failing tests.** The module-local fixtures `client` and `signed_client` build `create_app(dependencies=[Depends(security_gate)])` with test routes `GET /api/v1/probe` and `POST /api/v1/probe`, plus a stub `POST /api/v1/auth/sign-in` (the real route arrives in Task 18). They also set up a seeded owner and a session opened through `identity.open_session`. The clock is `FixedClock(2026-12-10T10:00:00Z)` and the client is `TestClient(base_url="https://kanakku.test")`. The fixtures `clock` (function scope) and `set_maintenance(enabled, reason=None)` (a fixture that returns a callable and writes as the migrator) live in `backend/tests/integration/conftest.py`, next to `sealer` and `api_client`, so every later test module can use them.
 
 ```python
 def test_csrf_token_is_bound_to_session_and_key():
@@ -1064,9 +1069,9 @@ git commit -m "feat(security): add session gate with CSRF, Origin, and maintenan
     - Exactly one of `totp_code` and `recovery_code` must be set, or the request gets `422`.
   - `SessionView(session_id: UUID, login: str, csrf_token: str, absolute_expires_at: datetime, step_up_valid_until: datetime | None)`.
 - Produces the code:
-  - `IdentityDeps(uow: UowFactory, clock: Clock, sealer: Sealer, csrf_key: bytes, session_idle: timedelta, session_absolute: timedelta)` and `get_identity_deps(request: Request) -> IdentityDeps`, read from `request.app.state.identity`.
+  - `IdentityDeps(uow: UowFactory, clock: Clock, sealer: Sealer, csrf_key: bytes, session_idle: timedelta, session_absolute: timedelta, fingerprint_key: bytes)`, where `fingerprint_key = derive_key(app_key, b"login-fingerprint")` and `get_identity_deps(request: Request) -> IdentityDeps`, read from `request.app.state.identity`.
   - `SignInOutcome(session_token: str, view: SessionView)`.
-  - `sign_in(deps: IdentityDeps, req: SignInRequest, *, user_agent: str | None) -> SignInOutcome`. Failure paths commit the failure record, then raise. Unknown logins verify against `DUMMY_HASH`. The database errors `KP001` and `KP002` map to `Unauthenticated("Sign-in failed.")`.
+  - `sign_in(deps: IdentityDeps, req: SignInRequest, *, user_agent: str | None) -> SignInOutcome`. Failure paths commit the failure record, then raise. Unknown logins verify against `DUMMY_HASH`. The database errors `KP001`, `KP002`, and `KP003` map to `Unauthenticated("Sign-in failed.")`, and the failure is recorded. `KP003` is new in migration `0004` (Task 20): the credentials changed after sign-in read them.
   - `classify_user_agent(ua: str | None) -> Literal["desktop", "mobile", "other"]`: `"Mobi"` gives mobile, `"Mozilla"` gives desktop, and anything else gives other.
   - `router = APIRouter(prefix="/api/v1/auth")` with `POST /sign-in`, which returns `200 SessionView` and sets the cookie (Global Constraints) with `max_age = absolute seconds`.
   - `build_app(settings: Settings | None = None, *, clock: Clock | None = None, extra_routers: Sequence[APIRouter] = ()) -> FastAPI`. It wires the engine (`pool_size=10`, `application_name="kanakku-api"`), the unit-of-work factory, the sealer, `csrf_key = derive_key(sealer.master_key(), b"csrf")`, the gate, identity, the ready router, and `configure_logging(service="api")`. Uvicorn runs it with `--factory kanakku.entrypoints.api:build_app`.
@@ -1138,7 +1143,7 @@ git commit -m "feat(identity): add session listing, sign-out, revoke-all, and st
 ### Task 20: Credential changes
 
 **Files:**
-- Modify: `backend/src/kanakku/modules/identity/{public/schemas.py, commands.py, router.py, repository.py}`. No migration: the Task 15 grants already cover these writes.
+- Modify: `backend/src/kanakku/modules/identity/{public/schemas.py, commands.py, router.py, repository.py}`. The Task 15 grants already cover the writes. One migration is needed for the credential version: `backend/alembic/versions/0004_credential_version.py` (ADR 0002).
 - Test: `backend/tests/integration/identity/test_credentials.py`
 
 **Interfaces:**
@@ -1183,7 +1188,7 @@ git commit -m "feat(identity): add step-up protected password, recovery-code, an
 **Interfaces:**
 - Consumes: `build_app(extra_routers=...)`, `PUBLIC_ROUTES`, and the `signed_in` fixture.
 
-- [ ] **Step 1: Write the tests.** Enumerate every `APIRoute` of `build_app()`. Replace each `{param}` with a random UUID.
+- [ ] **Step 1: Write the tests.** Enumerate every route of `build_app()` with `fastapi.routing.iter_route_contexts(app.routes)`, not with `app.routes` or `app.openapi()`: FastAPI 0.166 leaves include prefixes out of `scope["route"].path`, and `app.openapi()` hides `include_in_schema=False` routes. Fail when a route that is reachable through a gated router is not an `APIRoute`, because the gate is a FastAPI dependency and a plain Starlette route would bypass it. Replace each `{param}` with a random UUID.
   - `test_every_non_public_route_requires_session`: without a cookie, the response is `401` with code `unauthenticated`.
   - `test_every_unsafe_route_requires_csrf`: with a session cookie and no CSRF header, the response is `403` with `csrf_failed`.
   - `test_every_unsafe_route_requires_origin`, including sign-in: a valid cookie and CSRF with `Origin: https://evil.test` gets `403 origin_mismatch`.
