@@ -1,5 +1,5 @@
 """The database guards: forced RLS, role attributes, object ownership, definer
-functions, and grants that RLS does not cover (SR-02, SR-08, SR-09).
+functions, grants that RLS does not cover, and views (SR-02, SR-08, SR-09).
 
 Each guard has a test that runs it on the migrated schema, where it must find nothing.
 At M0 that schema has no owned table and no definer function, so each guard also has
@@ -12,13 +12,16 @@ from sqlalchemy import Connection, text
 
 from kanakku.platform.db.migration_helpers import NON_OWNED_TABLES, owner_rls_statements
 from kanakku.platform.db.schema import RUNTIME_ROLES, SCHEMAS
+from tests.integration.db import guards
 from tests.integration.db.guards import (
     GUARDED_ROLES,
     RESTRICTED_ROLES,
     find_dangerous_role_attributes,
     find_objects_owned_by_runtime_roles,
+    find_owned_tables_marked_non_owned,
     find_rls_bypassing_grants,
     find_tables_without_forced_rls,
+    find_unreviewed_views,
     find_unsafe_definer_functions,
 )
 from tests.integration.harness import BACKUP, MIGRATOR, SUPERUSER, admin_probe
@@ -185,6 +188,24 @@ def test_non_owned_tables_exist_and_are_skipped(migrator_engine):
         for table in NON_OWNED_TABLES:
             assert c.scalar(text("select to_regclass(:t)"), {"t": table}) is not None
             assert table not in find_tables_without_forced_rls(c)
+
+
+def test_no_non_owned_table_has_an_owner_column(migrator_engine):
+    with migrator_engine.connect() as c:
+        assert find_owned_tables_marked_non_owned(c) == []
+
+
+def test_guard_reports_owned_table_marked_non_owned(migrator_engine, monkeypatch):
+    # Listing an owned table in NON_OWNED_TABLES silences the forced-RLS guard, so
+    # this guard reports it.
+    marked = NON_OWNED_TABLES | {"ops.non_owned_probe"}
+    monkeypatch.setattr(guards, "NON_OWNED_TABLES", marked)
+    with migrator_engine.connect() as c:
+        c.execute(text("create table ops.non_owned_probe (owner_id uuid)"))
+        assert "ops.non_owned_probe" not in find_tables_without_forced_rls(c)
+        found = find_owned_tables_marked_non_owned(c)
+        c.rollback()
+    assert found == ["ops.non_owned_probe"]
 
 
 # --- Role attributes (SR-09) ---
@@ -422,3 +443,52 @@ def test_rls_bypassing_grant_guard_checks_every_restricted_role(migrator_engine,
         found = find_rls_bypassing_grants(c)
         c.rollback()
     assert found == [f"{role}: TRUNCATE on ops.guard_probe"]
+
+
+# --- Views and materialized views, which have no RLS of their own ---
+
+VIEW_PROBES = (
+    "create view reporting_ai.view_probe as select 1 as x",
+    "create view documents.invoker_probe with (security_invoker = true)"
+    " as select 1 as x",
+    "create materialized view reporting.matview_probe as select 1 as x",
+)
+VIEW_FINDINGS = [
+    "documents.invoker_probe: view",
+    "reporting.matview_probe: materialized view",
+    "reporting_ai.view_probe: view",
+]
+
+
+def test_schema_has_no_unreviewed_views(migrator_engine):
+    with migrator_engine.connect() as c:
+        assert find_unreviewed_views(c) == []
+
+
+def test_guard_reports_views_and_materialized_views(pg_admin_url, worker_db):
+    # A view owned by a BYPASSRLS role shows every owner's rows. security_invoker
+    # alone does not make a view safe. A materialized view stores the rows.
+    with admin_probe(pg_admin_url, worker_db) as c:
+        _run(c, *VIEW_PROBES)
+        found = find_unreviewed_views(c)
+    assert found == VIEW_FINDINGS
+
+
+def test_allowed_view_is_not_reported(pg_admin_url, worker_db, monkeypatch):
+    monkeypatch.setattr(guards, "ALLOWED_VIEWS", frozenset({"documents.invoker_probe"}))
+    with admin_probe(pg_admin_url, worker_db) as c:
+        _run(c, *VIEW_PROBES)
+        found = find_unreviewed_views(c)
+    assert found == [
+        "reporting.matview_probe: materialized view",
+        "reporting_ai.view_probe: view",
+    ]
+
+
+@pytest.mark.parametrize("schema", SCHEMAS)
+def test_view_guard_checks_every_module_schema(migrator_engine, schema):
+    with migrator_engine.connect() as c:
+        c.execute(text(f"create view {schema}.view_probe as select 1 as x"))
+        found = find_unreviewed_views(c)
+        c.rollback()
+    assert found == [f"{schema}.view_probe: view"]

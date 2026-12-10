@@ -13,6 +13,7 @@ failing on the uuid cast. The `reused_session` tests check exactly that case.
 from collections.abc import Iterator
 from uuid import UUID
 
+import psycopg
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -38,6 +39,16 @@ WRITES = {
     "update": text("update ops.owner_rls_probe set label = 'x'"),
     "delete": text("delete from ops.owner_rls_probe"),
 }
+CROSS_OWNER_WRITES = {
+    "update": text(
+        "update ops.owner_rls_probe set label = 'x' where owner_id = :other"
+    ),
+    "delete": text("delete from ops.owner_rls_probe where owner_id = :other"),
+}
+MOVE_TO_OTHER_OWNER = text(
+    "update ops.owner_rls_probe set owner_id = :other where owner_id = :own"
+)
+ALL_ROWS = text("select owner_id, label from ops.owner_rls_probe order by label")
 
 
 @pytest.fixture
@@ -106,6 +117,14 @@ def _reuse(pool: Engine, pid: int) -> Connection:
     return c
 
 
+def _assert_rls_violation(error: pytest.ExceptionInfo[ProgrammingError]) -> None:
+    """The error is the owner policy's WITH CHECK, not a missing grant (also 42501)."""
+    assert sqlstate_of(error.value) == "42501"
+    orig = error.value.orig
+    assert isinstance(orig, psycopg.Error)
+    assert "row-level security" in (orig.diag.message_primary or "")
+
+
 def test_apply_owner_rls_satisfies_the_guard(probe_table, migrator_engine):
     with migrator_engine.connect() as c:
         assert probe_table not in find_tables_without_forced_rls(c)
@@ -140,7 +159,7 @@ def test_reused_session_without_principal_cannot_insert(probe_table, api_pool):
     pid = _use_as_owner_a(api_pool)
     with _reuse(api_pool, pid) as c, pytest.raises(ProgrammingError) as error:
         c.execute(INSERT, {"owner": OWNER_A, "label": "x"})
-    assert sqlstate_of(error.value) == "42501"
+    _assert_rls_violation(error)
 
 
 def test_owner_inserts_own_row(probe_table, api_session):
@@ -155,4 +174,24 @@ def test_insert_for_another_owner_is_rejected(probe_table, api_session, current)
         api_session.execute(SET_OWNER, {"owner": str(current)})
     with pytest.raises(ProgrammingError) as error:
         api_session.execute(INSERT, {"owner": OWNER_B, "label": "x"})
-    assert sqlstate_of(error.value) == "42501"
+    _assert_rls_violation(error)
+
+
+@pytest.mark.parametrize(
+    "statement", CROSS_OWNER_WRITES.values(), ids=CROSS_OWNER_WRITES.keys()
+)
+def test_owner_cannot_change_another_owners_rows(
+    probe_table, api_session, migrator_engine, statement
+):
+    api_session.execute(SET_OWNER, {"owner": str(OWNER_A)})
+    assert api_session.execute(statement, {"other": OWNER_B}).rowcount == 0
+    api_session.commit()
+    with migrator_engine.connect() as c:
+        assert c.execute(ALL_ROWS).all() == [(OWNER_A, "a"), (OWNER_B, "b")]
+
+
+def test_owner_cannot_move_own_row_to_another_owner(probe_table, api_session):
+    api_session.execute(SET_OWNER, {"owner": str(OWNER_A)})
+    with pytest.raises(ProgrammingError) as error:
+        api_session.execute(MOVE_TO_OTHER_OWNER, {"other": OWNER_B, "own": OWNER_A})
+    _assert_rls_violation(error)

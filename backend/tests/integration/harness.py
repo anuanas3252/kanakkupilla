@@ -23,7 +23,7 @@ from alembic import command
 from alembic.config import Config
 from psycopg import sql
 from psycopg.rows import TupleRow
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import Connection, create_engine, event, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
@@ -51,6 +51,11 @@ HARNESS_APPLICATION: Final = "kanakku-test-harness"
 _WORKER_ID: Final = re.compile(r"[a-z0-9]{1,32}")
 # A lock wait that would hang the run fails it instead.
 _LOCK_TIMEOUT: Final = "5s"
+# admin_probe refuses Connection.commit() and these statements, which commit too.
+_COMMIT_STATEMENT: Final = re.compile(
+    r"\s*(?:commit|end|prepare\s+transaction)\b", re.IGNORECASE
+)
+_PROBE_NEVER_COMMITS: Final = "admin_probe never commits: the cluster is shared"
 
 _TABLES_IN_SCHEMAS: Final = text(
     """
@@ -135,13 +140,31 @@ def admin_connection(url: URL, database: str) -> Iterator[psycopg.Connection[Tup
         yield conn
 
 
+def _refuse_commit(_conn: Connection) -> None:
+    raise RuntimeError(_PROBE_NEVER_COMMITS)
+
+
+def _refuse_commit_statement(
+    _conn: Connection,
+    _cursor: Any,
+    statement: str,
+    _parameters: Any,
+    _context: Any,
+    _executemany: bool,
+) -> None:
+    if _COMMIT_STATEMENT.match(statement):
+        raise RuntimeError(_PROBE_NEVER_COMMITS)
+
+
 @contextmanager
 def admin_probe(admin: URL, database: str) -> Iterator[Connection]:
     """A superuser connection to `database` whose transaction always rolls back.
 
     For guard tests that must create a state only a superuser can create, such as an
     object owned by a runtime role or a role with a dangerous attribute. Roles are
-    cluster-wide and other workers share the cluster, so nothing done here may commit.
+    cluster-wide and other workers share the cluster, so nothing done here may commit:
+    `commit()`, and a statement that starts with COMMIT, END or PREPARE TRANSACTION,
+    raise `RuntimeError` before they reach the server.
     """
     engine = create_engine(
         admin.set(database=database),
@@ -149,6 +172,8 @@ def admin_probe(admin: URL, database: str) -> Iterator[Connection]:
         hide_parameters=True,
         connect_args={"application_name": HARNESS_APPLICATION},
     )
+    event.listen(engine, "commit", _refuse_commit)
+    event.listen(engine, "before_cursor_execute", _refuse_commit_statement)
     try:
         with engine.connect() as conn:
             try:

@@ -1,4 +1,4 @@
-"""Catalog guards for the database rules (SR-02, SR-08, SR-09).
+"""Catalog guards for the database rules (SR-02, SR-08, SR-09), and for views.
 
 Each guard reads the system catalogs through the connection it is given and returns a
 sorted list of findings. An empty list means the rule holds. The guards only read, so
@@ -40,6 +40,14 @@ RESTRICTED_ROLES: Final[tuple[str, ...]] = (*RUNTIME_ROLES, BACKUP)
 # TRIGGER attaches code, and REFERENCES a foreign key, to a table the role cannot read.
 RLS_BYPASSING_PRIVILEGES: Final = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
+# The views and materialized views that a review has cleared, by qualified name. A view
+# has no RLS of its own. A plain view reads its tables with its owner's rights, and the
+# migrator has BYPASSRLS, so a migrator-owned view shows every owner's rows. A
+# materialized view stores the rows of every owner. An entry needs an ADR that settles
+# the view's owner, security_invoker, and an explicit owner predicate (ARCHITECTURE
+# 7.8, once corrected). Until then every view is a finding.
+ALLOWED_VIEWS: frozenset[str] = frozenset()
+
 # The owner_rls_statements predicate as pg_get_expr prints it. The form without NULLIF
 # is a finding: it raises on the '' that a reused pooled session holds.
 _OWNER_PREDICATES: Final = [
@@ -77,6 +85,30 @@ _TABLES_WITHOUT_OWNER_RLS: Final = text(
           WHERE p.polrelid = c.oid AND p.polpermissive AND p.polname <> :policy
         )
       )
+    """
+)
+
+_OWNER_COLUMN_TABLES: Final = text(
+    """
+    SELECT format('%s.%s', n.nspname, c.relname)
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+    WHERE format('%s.%s', n.nspname, c.relname) = ANY (CAST(:tables AS text[]))
+      AND a.attname = 'owner_id'
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+    """
+)
+
+_VIEWS: Final = text(
+    """
+    SELECT format('%s.%s', n.nspname, c.relname),
+      CASE c.relkind WHEN 'v' THEN 'view' ELSE 'materialized view' END
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = ANY (CAST(:schemas AS text[]))
+      AND c.relkind IN ('v', 'm')
     """
 )
 
@@ -189,6 +221,26 @@ def find_tables_without_forced_rls(conn: Connection) -> list[str]:
     }
     names = conn.scalars(_TABLES_WITHOUT_OWNER_RLS, params)
     return sorted(name for name in names if name not in NON_OWNED_TABLES)
+
+
+def find_owned_tables_marked_non_owned(conn: Connection) -> list[str]:
+    """Tables in `NON_OWNED_TABLES` that have an `owner_id` column.
+
+    Listing a table there silences `find_tables_without_forced_rls`, so an owned table
+    must never be listed.
+    """
+    tables = sorted(NON_OWNED_TABLES)
+    return sorted(conn.scalars(_OWNER_COLUMN_TABLES, {"tables": tables}))
+
+
+def find_unreviewed_views(conn: Connection) -> list[str]:
+    """Views and materialized views in the module schemas not in `ALLOWED_VIEWS`.
+
+    This fails closed: a migration that adds a view fails the guard test until the
+    view is cleared and added to `ALLOWED_VIEWS`.
+    """
+    rows = conn.execute(_VIEWS, {"schemas": list(SCHEMAS)})
+    return sorted(f"{name}: {kind}" for name, kind in rows if name not in ALLOWED_VIEWS)
 
 
 def find_dangerous_role_attributes(conn: Connection) -> list[str]:
