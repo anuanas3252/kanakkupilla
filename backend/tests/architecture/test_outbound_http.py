@@ -1,9 +1,9 @@
 """SR-18: outbound HTTP goes only through `platform/http`.
 
-The import-linter contract `sr18-outbound-http` forbids `httpx` and `requests`.
-grimp reduces external imports to their top-level package, so a contract cannot
-forbid `urllib.request` or `http.client` without also forbidding `urllib.parse` and
-`http.HTTPStatus`. This AST scan covers those modules, and `aiohttp`.
+The import-linter contract `sr18-outbound-http` forbids `httpx`, `httpx2`, and
+`requests`. grimp reduces external imports to their top-level package, so a contract
+cannot forbid `urllib.request` or `http.client` without also forbidding `urllib.parse`
+and `http.HTTPStatus`. This AST scan covers those modules, and `aiohttp`.
 """
 
 from pathlib import Path
