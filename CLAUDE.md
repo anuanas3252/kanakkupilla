@@ -14,6 +14,7 @@ Kanakkupilla is a single-user personal finance web app. It covers a multi-curren
 | [TEST.md](documents/TEST.md) | When writing tests. It covers which tests a change needs, conventions, and the AT-to-test map. |
 | [REVIEW.md](documents/REVIEW.md) | When reviewing code or self-reviewing before a commit. |
 | [DESIGN.md](documents/DESIGN.md) | Before building or changing UI. It holds the dark-only tokens, components, chart rules, and the design rules (`DS-xx`). |
+| [Design preview](documents/design-artifact/Kanakkupilla/index.html) | You need to see a component or screen. Open it in a browser. DESIGN.md wins over it, and its CSS and `.kp-*` classes are preview-only, never app code. |
 
 When documents disagree, the PRD wins until both are updated together. Record a new architecture decision as an ADR in `documents/adr/` and as a row in the ARCHITECTURE decision log.
 

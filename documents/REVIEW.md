@@ -5,7 +5,7 @@
 | Status     | Approved by the owner                                                  |
 | Version    | 1.0                                                                    |
 | Date       | 10 December 2026                                                       |
-| Based on   | [PRD.md](PRD.md) 0.7, [ARCHITECTURE.md](ARCHITECTURE.md) 1.0, [SECURITY.md](SECURITY.md) 1.0, [TEST.md](TEST.md) 1.0, [DESIGN.md](DESIGN.md) 1.0 |
+| Based on   | [PRD.md](PRD.md) 0.7, [ARCHITECTURE.md](ARCHITECTURE.md) 1.0, [SECURITY.md](SECURITY.md) 1.0, [TEST.md](TEST.md) 1.0, [DESIGN.md](DESIGN.md) 1.1 |
 
 Use this checklist to review any change: as the owner, as a reviewer agent, or as a self-review before you commit. It cites rules and does not restate them:
 

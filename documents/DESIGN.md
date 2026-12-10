@@ -3,10 +3,11 @@
 | **Item**   | **Value**                                                                                   |
 |------------|---------------------------------------------------------------------------------------------|
 | Status     | Approved by the owner                                                                       |
-| Version    | 1.0                                                                                         |
+| Version    | 1.1                                                                                         |
 | Date       | 10 December 2026                                                                            |
 | Based on   | [PRD.md](PRD.md) 0.7, [ARCHITECTURE.md](ARCHITECTURE.md) 1.0, [SECURITY.md](SECURITY.md) 1.0 |
 | Reference  | [image.png](image.png): the owner's mood reference. It sets the look, not the screens.      |
+| Preview    | [design-artifact/Kanakkupilla/index.html](design-artifact/Kanakkupilla/index.html): every card, rendered (Section 4) |
 
 This document defines how the web app looks and behaves. Read it before you build or change any UI. It gives:
 
@@ -112,6 +113,12 @@ apps/web/src/routes/_design/   # dev-only style guide (Section 16)
 - `components.json` points shadcn's generator at `shared/ui/primitives`.
 - `finance/` components use `shared/money` for formatting. They never format money themselves (DS-09).
 - `theme.css` is imported once, in `app/`.
+
+**The static preview.** [design-artifact/Kanakkupilla/index.html](design-artifact/Kanakkupilla/index.html) shows every token, component and both screen sketches, with sample data. Open it in a browser. It needs no server. It is the visual reference until the `/_design` route exists.
+
+- When the preview and this document disagree, this document wins.
+- Its `components/bundle.css` and `.kp-*` classes exist only to draw the preview. Never copy them into `apps/web`. Build components with Tailwind and `theme.css` (Section 15).
+- After you change a card, rebuild the page with `python3 -I documents/design-artifact/build_index.py`.
 
 ## 5. Colour
 

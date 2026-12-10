@@ -1,0 +1,13 @@
+<!-- @dsCard group="Forms" height=250 width=760 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Input — preview</title></head>
+<body>
+<div class="kp-stage"><div class="kp-grid2">
+  <label class="kp-field"><span class="kp-lbl">Payee</span><input class="kp-input" value="Grocery store"><span class="kp-help">Shown in lists and reports.</span></label>
+  <div class="kp-field"><span class="kp-lbl">Amount</span><div class="kp-group"><input class="kp-input kp-input--amount" inputmode="decimal" value="412.30" aria-label="Amount"><span class="kp-select">AED <svg class="kp-ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span></div><span class="kp-help">Parsed as a decimal, never a float.</span></div>
+  <label class="kp-field"><span class="kp-lbl">Note</span><input class="kp-input is-focus" placeholder="Optional"></label>
+  <div class="kp-field"><span class="kp-lbl">Date</span><input class="kp-input is-error" value="31 Dec 2026" aria-invalid="true" aria-describedby="e1"><span class="kp-err" id="e1"><svg class="kp-ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16h.01" /> <path d="M12 8v4" /> <path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z" /></svg>Enter a date on or before today.</span></div>
+</div></div>
+</body>
+</html>

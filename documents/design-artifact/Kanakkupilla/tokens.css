@@ -1,0 +1,153 @@
+/* Kanakkupilla — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --background: #0a0a0b; /* Page background. Text on it: foreground 17.69, muted-foreground 7.71, subtle-foreground 6.08. */
+  --card: #141416; /* Surface 1: cards, flat panels, table containers. Text on it: foreground 16.45, muted-foreground 7.17, subtle-foreground 5.65, ember 5.90. */
+  --popover: #1c1c1f; /* Surface 2: menus, popovers, tooltips, inputs, hovered rows. Text on it: foreground 15.20, muted-foreground 6.62, subtle-foreground 5.22. */
+  --surface-3: #242428; /* Surface 3: selected rows, pressed states, neutral badges. Text on it: foreground 13.82, muted-foreground 6.02, subtle-foreground 4.75. */
+  --card-top: #1a1a1d; /* Top stop of the card gradient (overview cards only). */
+  --card-bottom: #121214; /* Bottom stop of the card gradient. */
+  --card-highlight: #ffffff0f; /* White at 6%: the inset 1px top highlight on cards. */
+  --foreground: #f2f2f3; /* Body text, figures and headings on every surface. 17.69 on background, 16.45 on card, 13.82 on surface-3. */
+  --muted-foreground: #a1a1a8; /* Secondary text, inactive navigation and currency codes on every surface (6.02 or more). */
+  --subtle-foreground: #8e8e95; /* Captions, axis ticks, table headers and placeholders. The dimmest text allowed: 4.75 on surface-3, 5.65 on card. */
+  --primary: #f2f2f3; /* Primary button fill: the one main action per view. Light grey, never ember. */
+  --primary-hover: #ffffff; /* Primary button hover. */
+  --primary-pressed: #d9d9dc; /* Primary button pressed. */
+  --primary-foreground: #0a0a0b; /* Text on primary: 17.69 (19.79 on hover, 14.05 pressed). */
+  --ember: #ff5a1f; /* Means 'look here' only: attention text and icons (5.90 on card), the focus series, critical fills, a live microphone, the destructive confirm button. Never decoration, links, focus or selection. */
+  --ember-hover: #ff7a47; /* Hover on filled ember. */
+  --ember-pressed: #e04a12; /* Pressed filled ember. */
+  --on-ember: #0a0a0b; /* Text and icons on filled ember: 6.35 (7.66 on hover, 4.86 pressed). Never white, which fails at 3.12. */
+  --ember-wash: #ff5a1f1f; /* Ember at 12%: background of attention badges and rows. ember text on it 5.16, foreground 14.39. */
+  --border: #ffffff14; /* White at 8%: card edges and dividers. Decorative only. */
+  --border-strong: #ffffff24; /* White at 14%: overlay edges and totals rows. Decorative only. */
+  --input: #75757d; /* Borders that identify a control (input, checkbox, radio): 4.03 on card, 3.72 on popover, 3.39 on surface-3. */
+  --ring: #f2f2f3; /* Focus ring: 2px solid with a 2px offset, at least 13.8:1 on every surface. Never ember. */
+  --chart-1: var(--ember); /* Focus series of a comparison chart. Pairs with chart-3 (ΔE 21.4) or chart-4 (ΔE 25.8). */
+  --chart-2: #c3c3c8; /* A single series, or the first of two neutral series. Pairs with chart-1 or chart-4. Never with chart-3 (ΔE 13.1). */
+  --chart-3: #9a9aa0; /* Context series beside the focus series. Pairs with chart-1 only. */
+  --chart-4: #6e6e75; /* Planned or expected series (dashed), or the second neutral series. 3.64 on card. */
+  --chart-grid: #26262a; /* Horizontal gridlines and meter tracks. */
+  --chart-axis: #3a3a40; /* Zero lines, the crosshair and the dot motif. */
+  --ramp-1: #26262a; /* Heatmap step 1 of 7: the least. */
+  --ramp-2: #3d3d42; /* Heatmap step 2 of 7. */
+  --ramp-3: #58585e; /* Heatmap step 3 of 7. */
+  --ramp-4: #77777e; /* Heatmap step 4 of 7. */
+  --ramp-5: #9b9ba1; /* Heatmap step 5 of 7. */
+  --ramp-6: #c3c3c8; /* Heatmap step 6 of 7. */
+  --ramp-7: #ececee; /* Heatmap step 7 of 7: the most. */
+  --glass: #ffffff0f; /* White at 6% with a 12px backdrop blur: small overlay pills only. Falls back to popover. */
+  --glass-border: #ffffff1a; /* White at 10%: the glass pill edge. */
+  --scrim: #00000099; /* Black at 60%: behind dialogs and sheets. */
+  --card-foreground: var(--foreground); /* shadcn role: text on card. */
+  --popover-foreground: var(--foreground); /* shadcn role: text on popover. */
+  --secondary: var(--popover); /* shadcn role: secondary button fill. */
+  --secondary-foreground: var(--foreground); /* shadcn role: text on secondary. */
+  --muted: var(--popover); /* shadcn role: muted fill. */
+  --accent: var(--surface-3); /* shadcn's hover surface. Not orange: the orange is ember. */
+  --accent-foreground: var(--foreground); /* shadcn role: text on accent. */
+  --destructive: var(--ember); /* shadcn role: the confirm button of a destructive action, inside its confirm dialog only. */
+  --sidebar: var(--background); /* shadcn sidebar: fill. */
+  --sidebar-foreground: var(--muted-foreground); /* shadcn sidebar: inactive items. */
+  --sidebar-primary: var(--primary); /* shadcn sidebar: primary action. */
+  --sidebar-primary-foreground: var(--primary-foreground); /* shadcn sidebar: text on primary. */
+  --sidebar-accent: var(--card); /* shadcn sidebar: active item fill. */
+  --sidebar-accent-foreground: var(--foreground); /* shadcn sidebar: active item text. */
+  --sidebar-border: var(--border); /* shadcn sidebar: edge. */
+  --sidebar-ring: var(--ring); /* shadcn sidebar: focus ring. */
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5); /* Level 2: menus, popovers, tooltips. */
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.6); /* Level 3: dialogs and sheets, over scrim. */
+  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.06); /* Level 1: the card's top highlight. Cards have no drop shadow. */
+}
+:root {
+  --space-1: 4px; /* Gap inside a chip; icon to text. */
+  --space-2: 8px; /* Gap within a block. */
+  --space-3: 12px; /* Gap between blocks inside a card; table cell padding; card gap on phones. */
+  --space-4: 16px; /* Gap between cards; card padding on phones; page padding on phones. */
+  --space-5: 20px; /* Card padding. */
+  --space-6: 24px; /* Page padding on tablets. */
+  --space-8: 32px; /* Page padding on desktop. */
+  --space-10: 40px; /* Section spacing. */
+  --space-12: 48px; /* Large section spacing. */
+  --radius-sm: 8px; /* Checkboxes and small chips. */
+  --radius-md: 10px; /* Inputs, tooltips and menus. */
+  --radius-lg: 12px; /* Table containers and flat panels. */
+  --radius-xl: 16px; /* Cards. */
+  --radius-2xl: 20px; /* Hero cards, dialogs and sheets. */
+  --radius-full: 9999px; /* Buttons, badges, segmented controls and glass pills. */
+  --control-sm: 32px; /* Small buttons and inputs. */
+  --control-md: 40px; /* Default buttons, inputs and table rows. */
+  --control-lg: 48px; /* Large buttons; table rows on coarse pointers. */
+  --target-touch: 44px; /* Minimum target on a coarse pointer. */
+  --sidebar-width: 240px; /* Sidebar from 1024px wide. */
+  --rail-width: 72px; /* Icon rail, 768 to 1023px, or a collapsed sidebar. */
+  --content-max: 1440px; /* Maximum content width. */
+  --duration-fast: 120ms; /* Hover, press and toggle. */
+  --duration-base: 200ms; /* Popover, menu and tooltip enter. */
+  --duration-slow: 320ms; /* Dialog and sheet enter. Exits take 75% of the enter time. */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1); /* Every transition. Under reduced motion only short opacity fades remain. */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --text-hero: 300 48px/52px var(--font-sans); /* The one key figure per view. 40/44px on phones. */
+  --text-figure: 400 32px/36px var(--font-sans); /* Stat tile values. */
+  --text-title: 500 20px/28px var(--font-sans); /* Page titles. */
+  --text-heading: 500 16px/24px var(--font-sans); /* Card and section titles. */
+  --text-body: 400 14px/20px var(--font-sans); /* Default text and table cells. */
+  --text-label: 500 13px/18px var(--font-sans); /* Form labels, buttons and navigation. */
+  --text-caption: 400 12px/16px var(--font-sans); /* Axis ticks, table headers, helper text, timestamps. The minimum size. */
+}
+.hero {
+  font-family: var(--font-sans);
+  font-size: 48px;
+  line-height: 52px;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+}
+.figure {
+  font-family: var(--font-sans);
+  font-size: 32px;
+  line-height: 36px;
+  font-weight: 400;
+  letter-spacing: -0.015em;
+}
+.title {
+  font-family: var(--font-sans);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.heading {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.label {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.caption {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+@font-face {
+  font-family: "Inter Variable";
+  src: url("fonts/inter-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}

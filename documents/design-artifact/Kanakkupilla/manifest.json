@@ -1,0 +1,273 @@
+{
+  "manifestVersion": 3,
+  "name": "Kanakkupilla",
+  "namespace": "Kanakkupilla",
+  "files": [
+    "components/AlertDialog/README.md",
+    "components/AreaChart/README.md",
+    "components/AttentionItem/README.md",
+    "components/BentoGrid/README.md",
+    "components/BottomTabs/README.md",
+    "components/BudgetVariance/README.md",
+    "components/Button/README.md",
+    "components/Checkbox/README.md",
+    "components/CitationChip/README.md",
+    "components/Combobox/README.md",
+    "components/CommandPalette/README.md",
+    "components/DashboardScreen/README.md",
+    "components/DateRangePicker/README.md",
+    "components/DeltaChip/README.md",
+    "components/DraftPreview/README.md",
+    "components/Drawer/README.md",
+    "components/EmptyState/README.md",
+    "components/FilterBar/README.md",
+    "components/FreshnessChip/README.md",
+    "components/Heatmap/README.md",
+    "components/HeroFigure/README.md",
+    "components/Input/README.md",
+    "components/LoanStack/README.md",
+    "components/MoneyAmount/README.md",
+    "components/Motifs/README.md",
+    "components/NetBars/README.md",
+    "components/PlanLine/README.md",
+    "components/Popover/README.md",
+    "components/ProgressMeter/README.md",
+    "components/RadioGroup/README.md",
+    "components/RankedBars/README.md",
+    "components/SegmentedControl/README.md",
+    "components/Sidebar/README.md",
+    "components/Skeleton/README.md",
+    "components/StatTile/README.md",
+    "components/StatusBadge/README.md",
+    "components/Switch/README.md",
+    "components/Toast/README.md",
+    "components/TodayScreen/README.md",
+    "components/Tooltip/README.md",
+    "components/TransactionTable/README.md",
+    "components/VoiceStateIndicator/README.md",
+    "components/YearCompare/README.md",
+    "components/bundle.css",
+    "fonts/OFL.txt",
+    "fonts/inter-latin-wght-normal.woff2",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "AlertDialog",
+      "group": "Overlays",
+      "summary": "Confirms a destructive action (PRD 12.2)."
+    },
+    {
+      "name": "AreaChart",
+      "group": "Charts",
+      "summary": "Change over time for one series, such as net worth or a balance (DSH-01)."
+    },
+    {
+      "name": "AttentionItem",
+      "group": "Today",
+      "summary": "One row of the Today list: a status icon, a title with a status badge, a one-line reason, an optional amount and one action (DAY-01)."
+    },
+    {
+      "name": "BentoGrid",
+      "group": "Layout",
+      "summary": "The grid for overview screens (Dashboard, Today)."
+    },
+    {
+      "name": "BottomTabs",
+      "group": "Layout",
+      "summary": "The main navigation below 768px: Today, Transactions, Add, Ask and More."
+    },
+    {
+      "name": "BudgetVariance",
+      "group": "Charts",
+      "summary": "Over or under budget by category, as diverging bars from zero."
+    },
+    {
+      "name": "Button",
+      "group": "Actions",
+      "summary": "Pill buttons for actions: primary, secondary, ghost, destructive and link."
+    },
+    {
+      "name": "Checkbox",
+      "group": "Forms",
+      "summary": "An independent on/off choice, or row selection in a table."
+    },
+    {
+      "name": "CitationChip",
+      "group": "Assistant",
+      "summary": "Every number in an AI answer comes from a number slot filled by a tool result (AD-12), and renders as this chip."
+    },
+    {
+      "name": "Combobox",
+      "group": "Forms",
+      "summary": "Select and combobox, built on cmdk (shadcn Command) for accounts, payees and categories."
+    },
+    {
+      "name": "CommandPalette",
+      "group": "Overlays",
+      "summary": "Keyboard search for pages, accounts and actions, built on cmdk."
+    },
+    {
+      "name": "DashboardScreen",
+      "group": "Screens",
+      "summary": "A sample Dashboard at 1280px wide, composed only of the components in this system (DSH-01 to DSH-06)."
+    },
+    {
+      "name": "DateRangePicker",
+      "group": "Forms",
+      "summary": "Chooses a period for filters and reports, built on react-day-picker (shadcn Calendar)."
+    },
+    {
+      "name": "DeltaChip",
+      "group": "Status",
+      "summary": "An arrow, the signed change and the period: \"↑ 2.1% vs last month\"."
+    },
+    {
+      "name": "DraftPreview",
+      "group": "Today",
+      "summary": "Shows exactly what an AI or voice capture will post, for an explicit on-screen confirmation (AIV-06, VOI-07)."
+    },
+    {
+      "name": "Drawer",
+      "group": "Overlays",
+      "summary": "A bottom sheet on phones, built on vaul (shadcn Drawer), for capture and filters."
+    },
+    {
+      "name": "EmptyState",
+      "group": "Feedback",
+      "summary": "Empty and error states."
+    },
+    {
+      "name": "FilterBar",
+      "group": "Layout",
+      "summary": "One row of filters above every chart and list: date range, account, category, currency and country (DSH-05)."
+    },
+    {
+      "name": "FreshnessChip",
+      "group": "Status",
+      "summary": "Shows how current a converted figure is (DSH-06, PRD 12.2)."
+    },
+    {
+      "name": "Heatmap",
+      "group": "Charts",
+      "summary": "Magnitude across a calendar, such as daily spending."
+    },
+    {
+      "name": "HeroFigure",
+      "group": "Money",
+      "summary": "The one key figure of a view (DS-08): a label, the amount at hero size, a DeltaChip and a freshness line."
+    },
+    {
+      "name": "Input",
+      "group": "Forms",
+      "summary": "Text and amount fields with a visible label, helper text and field-level errors (UX-05)."
+    },
+    {
+      "name": "LoanStack",
+      "group": "Charts",
+      "summary": "Principal and interest per period, stacked."
+    },
+    {
+      "name": "MoneyAmount",
+      "group": "Money",
+      "summary": "Every money value in the app renders through this component (DS-09)."
+    },
+    {
+      "name": "Motifs",
+      "group": "Layout",
+      "summary": "The reference image's decorations, for overview cards only."
+    },
+    {
+      "name": "NetBars",
+      "group": "Charts",
+      "summary": "Net cash flow by month (DSH-02): above zero in chart-2, below zero in ember."
+    },
+    {
+      "name": "PlanLine",
+      "group": "Charts",
+      "summary": "Actual against plan over time."
+    },
+    {
+      "name": "Popover",
+      "group": "Overlays",
+      "summary": "Term help at the point of use (UX-06), and small menus."
+    },
+    {
+      "name": "ProgressMeter",
+      "group": "Planning",
+      "summary": "Progress of a budget or a savings goal."
+    },
+    {
+      "name": "RadioGroup",
+      "group": "Forms",
+      "summary": "One choice from a short list, all visible at once."
+    },
+    {
+      "name": "RankedBars",
+      "group": "Charts",
+      "summary": "Parts of a whole, such as spending by category."
+    },
+    {
+      "name": "SegmentedControl",
+      "group": "Actions",
+      "summary": "A pill group for switching a view: the period of a chart, or chart against table."
+    },
+    {
+      "name": "Sidebar",
+      "group": "Layout",
+      "summary": "The main navigation: a 240px sidebar from 1024px wide, and a 72px icon rail from 768px (or when collapsed)."
+    },
+    {
+      "name": "Skeleton",
+      "group": "Feedback",
+      "summary": "Loading states."
+    },
+    {
+      "name": "StatTile",
+      "group": "Money",
+      "summary": "A secondary figure: a label, the value at figure size, a DeltaChip and an optional sparkline."
+    },
+    {
+      "name": "StatusBadge",
+      "group": "Status",
+      "summary": "A pill that names a state with an icon and a word."
+    },
+    {
+      "name": "Switch",
+      "group": "Forms",
+      "summary": "A setting that takes effect at once, such as a notification preference."
+    },
+    {
+      "name": "Toast",
+      "group": "Overlays",
+      "summary": "A brief notice after an action, built on sonner."
+    },
+    {
+      "name": "TodayScreen",
+      "group": "Screens",
+      "summary": "A sample Today screen on a 390px phone (DAY-01, DAY-02)."
+    },
+    {
+      "name": "Tooltip",
+      "group": "Overlays",
+      "summary": "A short hint on hover or focus: an icon button's name, or a one-line explanation."
+    },
+    {
+      "name": "TransactionTable",
+      "group": "Data",
+      "summary": "The dense work-screen table for transactions, built on TanStack Table with TanStack Virtual past 100 rows."
+    },
+    {
+      "name": "VoiceStateIndicator",
+      "group": "Assistant",
+      "summary": "Shows the state of a voice session, always with an icon and a word, announced through a polite live region."
+    },
+    {
+      "name": "YearCompare",
+      "group": "Charts",
+      "summary": "A focus series against its context, such as this year against last year."
+    }
+  ],
+  "assetGroups": []
+}
