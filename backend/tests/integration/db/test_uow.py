@@ -12,12 +12,19 @@ also on a pooled connection that served an owner before.
 """
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import NamedTuple
 from uuid import UUID
 
 import pytest
 from sqlalchemy import Engine, event, text
-from sqlalchemy.exc import InvalidRequestError, OperationalError, ProgrammingError
+from sqlalchemy.exc import (
+    DBAPIError,
+    IntegrityError,
+    InvalidRequestError,
+    OperationalError,
+    ProgrammingError,
+)
 from sqlalchemy.orm import Session
 
 from kanakku.kernel.ids import new_id
@@ -25,10 +32,11 @@ from kanakku.platform.db.engine import create_db_engine
 from kanakku.platform.db.migration_helpers import owner_rls_statements
 from kanakku.platform.db.uow import UnitOfWork, make_uow_factory
 from tests.factories.principals import principal_for_tests
-from tests.integration.harness import role_url, sqlstate_of
+from tests.integration.harness import API_STATEMENT_TIMEOUT_MS, role_url, sqlstate_of
 
 API = "kanakku_api"
-API_TIMEOUT_MS = 5000
+# The role default, from infra/postgres/init/10-roles.sh.
+ROLE_DEFAULT_TIMEOUT = "5s"
 INSERT = text("insert into ops.rls_probe (owner_id, label) values (:owner, :label)")
 LABELS = text("select label from ops.rls_probe order by label")
 OWNER_SETTING = text("select current_setting('app.owner_id', true)")
@@ -79,6 +87,22 @@ def _labels(session: Session) -> list[str]:
 def _stored_labels(migrator_engine: Engine) -> list[str]:
     with migrator_engine.connect() as c:
         return list(c.scalars(LABELS))
+
+
+@contextmanager
+def _set_config_calls(engine: Engine) -> Iterator[list[tuple[str, object]]]:
+    """Record (statement, parameters) of each set_config sent on `engine`."""
+    calls: list[tuple[str, object]] = []
+
+    def record(_conn, _cursor, statement, parameters, _context, _many):
+        if "set_config" in statement:
+            calls.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield calls
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
 
 
 def test_uow_sees_only_its_owner_rows(api_uow, owners):
@@ -142,9 +166,15 @@ def test_uow_statement_timeout_cancels(api_engine):
         assert sqlstate_of(error.value) == "57014"
 
 
-def test_api_uow_uses_the_api_statement_timeout(api_uow):
-    with api_uow(None) as u:
-        assert u.session.scalar(TIMEOUT_SETTING) == "5s"
+def test_api_uow_sends_the_api_statement_timeout(api_uow, api_engine):
+    # 5000 ms equals the role default, so reading the setting back cannot tell whether
+    # the unit set it. The recorded set_config call can.
+    with _set_config_calls(api_engine) as calls, api_uow(None) as u:
+        assert u.session.scalar(TIMEOUT_SETTING) == ROLE_DEFAULT_TIMEOUT
+    assert [parameters for _, parameters in calls] == [
+        {"ms": str(API_STATEMENT_TIMEOUT_MS)},
+        {"owner": ""},
+    ]
 
 
 @pytest.mark.parametrize("with_principal", [True, False], ids=["principal", "none"])
@@ -153,18 +183,11 @@ def test_uow_sets_its_context_with_bound_parameters(api_engine, with_principal):
     principal = principal_for_tests(owner_id) if with_principal else None
     # Without a principal the owner is empty, never a stand-in owner (ruling R-RLS).
     owner = str(owner_id) if with_principal else ""
-    calls: list[tuple[str, object]] = []
-
-    def record(_conn, _cursor, statement, parameters, _context, _many):
-        if "set_config" in statement:
-            calls.append((statement, parameters))
-
-    event.listen(api_engine, "before_cursor_execute", record)
-    try:
-        with make_uow_factory(api_engine, statement_timeout_ms=1234)(principal) as u:
-            assert u.session.scalar(OWNER_SETTING) == owner
-    finally:
-        event.remove(api_engine, "before_cursor_execute", record)
+    with (
+        _set_config_calls(api_engine) as calls,
+        make_uow_factory(api_engine, statement_timeout_ms=1234)(principal) as u,
+    ):
+        assert u.session.scalar(OWNER_SETTING) == owner
     assert [parameters for _, parameters in calls] == [
         {"ms": "1234"},
         {"owner": owner},
@@ -201,7 +224,7 @@ def test_owner_context_ends_with_the_unit_of_work(
     with one_connection_engine.connect() as c:
         assert c.scalar(BACKEND_PID) == pid
         assert c.scalar(OWNER_SETTING) in {None, ""}
-        assert c.scalar(TIMEOUT_SETTING) == "5s"
+        assert c.scalar(TIMEOUT_SETTING) == ROLE_DEFAULT_TIMEOUT
 
     # A later unit of work without a principal on that connection still sees nothing.
     with uow(None) as u:
@@ -212,7 +235,9 @@ def test_owner_context_ends_with_the_unit_of_work(
 def test_reused_connection_without_principal_reads_nothing_and_cannot_insert(
     one_connection_engine, owners, migrator_engine
 ):
-    uow = make_uow_factory(one_connection_engine, statement_timeout_ms=API_TIMEOUT_MS)
+    uow = make_uow_factory(
+        one_connection_engine, statement_timeout_ms=API_STATEMENT_TIMEOUT_MS
+    )
     with uow(principal_for_tests(owners.a)) as u:
         pid = u.session.scalar(BACKEND_PID)
         u.session.execute(INSERT, {"owner": owners.a, "label": "a2"})
@@ -233,6 +258,76 @@ def test_reused_connection_without_principal_reads_nothing_and_cannot_insert(
                 u.session.execute(INSERT, {"owner": owner, "label": "x"})
             assert sqlstate_of(error.value) == "42501"
     assert _stored_labels(migrator_engine) == ["a", "a2", "b"]
+
+
+@pytest.mark.parametrize("with_principal", [False, True], ids=["none", "principal"])
+def test_uow_cannot_insert_a_row_without_owner(
+    api_uow, owners, migrator_engine, with_principal
+):
+    # NULL = anything is NULL, so the RLS check rejects the row (G7).
+    principal = principal_for_tests(owners.a) if with_principal else None
+    with api_uow(principal) as u:
+        with pytest.raises(ProgrammingError) as error:
+            u.session.execute(INSERT, {"owner": None, "label": "no-owner"})
+        assert sqlstate_of(error.value) == "42501"
+    assert _stored_labels(migrator_engine) == ["a", "b"]
+
+
+def test_uow_failing_to_open_returns_its_connection(one_connection_engine):
+    # 2**31 ms is past PostgreSQL's range for statement_timeout, so entry fails.
+    uow = make_uow_factory(one_connection_engine, statement_timeout_ms=2**31)(None)
+    with pytest.raises(DBAPIError) as error, uow:
+        pass
+    assert sqlstate_of(error.value) == "22023"
+    assert one_connection_engine.pool.checkedout() == 0
+    # The unit is spent, and the pooled connection serves the next unit cleanly.
+    with pytest.raises(RuntimeError):
+        _ = uow.session
+    with pytest.raises(RuntimeError), uow:
+        pass
+    with make_uow_factory(one_connection_engine, statement_timeout_ms=1234)(None) as u:
+        assert u.session.scalar(TIMEOUT_SETTING) == "1234ms"
+
+
+def test_uow_failing_commit_rolls_back_at_exit(
+    one_connection_engine, owners, migrator_engine, monkeypatch
+):
+    # A deferred constraint is checked at COMMIT, so the commit itself fails.
+    with migrator_engine.begin() as c:
+        c.execute(
+            text(
+                "alter table ops.rls_probe add constraint rls_probe_label_once"
+                " unique (label) deferrable initially deferred"
+            )
+        )
+    uow = make_uow_factory(
+        one_connection_engine, statement_timeout_ms=API_STATEMENT_TIMEOUT_MS
+    )
+    rollbacks: list[Session] = []
+
+    def write_and_commit() -> None:
+        with uow(principal_for_tests(owners.a)) as u:
+            session = u.session
+            rollback = session.rollback
+
+            def spy() -> None:
+                rollbacks.append(session)
+                rollback()
+
+            monkeypatch.setattr(session, "rollback", spy)
+            session.execute(INSERT, {"owner": owners.a, "label": "a2"})
+            session.execute(INSERT, {"owner": owners.a, "label": "a"})  # a duplicate
+            u.commit()
+
+    with pytest.raises(IntegrityError) as error:
+        write_and_commit()
+    assert sqlstate_of(error.value) == "23505"
+    assert len(rollbacks) == 1
+    assert one_connection_engine.pool.checkedout() == 0
+    assert _stored_labels(migrator_engine) == ["a", "b"]
+    with uow(None) as u:
+        assert u.session.scalar(OWNER_SETTING) == ""
+        assert _labels(u.session) == []
 
 
 def test_uow_runs_exactly_one_transaction(api_uow, owners, migrator_engine):
@@ -293,4 +388,4 @@ FIXED_OWNER = UUID("01890a5d-ac96-774b-bcce-b302099a8057")
 )
 def test_uow_rejects_anything_but_a_principal(api_engine, principal):
     with pytest.raises(TypeError):
-        UnitOfWork(api_engine, principal, statement_timeout_ms=API_TIMEOUT_MS)
+        UnitOfWork(api_engine, principal, statement_timeout_ms=API_STATEMENT_TIMEOUT_MS)

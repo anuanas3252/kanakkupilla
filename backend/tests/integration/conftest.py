@@ -15,6 +15,7 @@ from sqlalchemy.engine import URL
 from kanakku.platform.db.engine import create_db_engine
 from kanakku.platform.db.uow import UowFactory, make_uow_factory
 from tests.integration.harness import (
+    API_STATEMENT_TIMEOUT_MS,
     MIGRATOR,
     admin_url,
     build_template,
@@ -27,8 +28,6 @@ from tests.integration.harness import (
 # Enough for a test that holds two connections of one role at once.
 TEST_POOL_SIZE = 2
 TEMPLATE_LOCK_TIMEOUT_S = 300
-# The API's statement timeout, the default of `Settings.statement_timeout_ms`.
-API_STATEMENT_TIMEOUT_MS = 5000
 
 
 @pytest.fixture(scope="session")
