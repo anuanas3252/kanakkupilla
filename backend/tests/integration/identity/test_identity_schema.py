@@ -29,6 +29,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 
 from kanakku.kernel.ids import new_id
 from kanakku.modules.identity.domain.passwords import verify_password
+from kanakku.modules.identity.domain.totp import totp_aad
 from kanakku.platform.db.schema import RUNTIME_ROLES
 from kanakku.platform.db.uow import UowFactory
 from kanakku.platform.security.principal import Principal
@@ -37,7 +38,6 @@ from tests.factories.identity import (
     RFC_SECRET,
     SeededOwner,
     seed_owner,
-    totp_aad,
 )
 from tests.factories.principals import principal_for_tests
 from tests.integration.harness import MIGRATOR, admin_probe, sqlstate_of

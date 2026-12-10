@@ -145,7 +145,8 @@ build: ## Build the kanakku/api and kanakku/caddy-web images (tag IMAGE_TAG, def
 #   7. Licences: pip-licenses on a fresh environment with the production extras only (no dev
 #      group) and `pnpm -r licenses` on the production web dependencies of every workspace
 #      package (without -r, pnpm reads only the empty root package and prints `{}`).
-#      check_licenses.py fails on any AGPL package and on an empty or unreadable report.
+#      check_licenses.py fails on any AGPL package, on an unknown or blank licence, and on an
+#      empty or unreadable report.
 SCAN_IMAGES := kanakku/api:$(IMAGE_TAG) kanakku/caddy-web:$(IMAGE_TAG)
 
 .PHONY: scan
@@ -168,3 +169,24 @@ scan: build ## Scan dependencies, source, secrets, images and licences; fail on 
 	$(UV_RUN) pip-licenses --python "$$dir/venv/bin/python" --from=mixed --format=json > "$$dir/pip.json"; \
 	pnpm -r licenses list --prod --json > "$$dir/pnpm.json"; \
 	$(UV_RUN) python $(INFRA_SCRIPTS)/check_licenses.py --pip "$$dir/pip.json" --pnpm "$$dir/pnpm.json"
+
+# --- Admin CLI ---
+# The admin commands run as kanakku_migrator, in a one-off container of the `migrate` service
+# of the production stack (the API role may not create the owner or change the maintenance
+# flag). `kanakku-cli` is on the image PATH. LOGIN and REASON reach the recipe as environment
+# variables (Make exports command-line variables), so the shell quotes them and a value cannot
+# add arguments. create-owner asks for the password, then prints the TOTP secret and the
+# recovery codes once.
+PROD_COMPOSE := docker compose -p kanakku-prod --env-file infra/compose/env/prod.env -f infra/compose/compose.yaml
+KANAKKU_CLI := $(PROD_COMPOSE) run --rm migrate kanakku-cli
+
+.PHONY: create-owner maintenance-on maintenance-off
+create-owner: ## Create the single owner for LOGIN=<name> (asks for the password; shows the TOTP secret and codes once)
+	@test -n "$${LOGIN:-}" || { echo "usage: make create-owner LOGIN=<name>" >&2; exit 2; }
+	$(KANAKKU_CLI) create-owner --login "$$LOGIN"
+
+maintenance-on: ## Turn maintenance mode on, so unsafe requests get 503 (optional REASON="one line")
+	$(KANAKKU_CLI) maintenance on $${REASON:+--reason "$$REASON"}
+
+maintenance-off: ## Turn maintenance mode off
+	$(KANAKKU_CLI) maintenance off
