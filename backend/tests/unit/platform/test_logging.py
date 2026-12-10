@@ -1,6 +1,7 @@
 import contextvars
 import json
 import logging
+import sys
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
@@ -11,6 +12,9 @@ import pytest
 from kanakku.kernel.redaction import SAFE_LOG_FIELDS
 from kanakku.platform.telemetry.correlation import correlation_id_var
 from kanakku.platform.telemetry.logging import SafeJsonFormatter, configure_logging
+
+VALID_ID = "0193b2c4-1f2e-7a3b-8c4d-5e6f7a8b9c0d"
+OTHER_ID = "0193b2c4-aaaa-7a3b-8c4d-5e6f7a8b9c0d"
 
 ALLOWED_KEYS = {
     "ts",
@@ -244,16 +248,48 @@ def test_context_correlation_id_wins_over_an_extra_but_an_extra_fills_a_gap(caps
     configure_logging(service="api")
 
     def log_with_context() -> None:
-        correlation_id_var.set("from-context")
-        logging.getLogger("t").info("e", extra={"kp_correlation_id": "from-extra"})
+        correlation_id_var.set(VALID_ID)
+        logging.getLogger("t").info("e", extra={"kp_correlation_id": OTHER_ID})
 
     contextvars.Context().run(log_with_context)
-    assert last_line(capsys)["correlation_id"] == "from-context"
+    assert last_line(capsys)["correlation_id"] == VALID_ID
 
     contextvars.Context().run(
-        logging.getLogger("t").info, "e", extra={"kp_correlation_id": "from-extra"}
+        logging.getLogger("t").info, "e", extra={"kp_correlation_id": OTHER_ID}
     )
-    assert last_line(capsys)["correlation_id"] == "from-extra"
+    assert last_line(capsys)["correlation_id"] == OTHER_ID
+
+
+def test_a_uuid_object_works_as_a_correlation_id_extra(capsys):
+    configure_logging(service="api")
+    contextvars.Context().run(
+        logging.getLogger("t").info, "e", extra={"kp_correlation_id": UUID(OTHER_ID)}
+    )
+    assert last_line(capsys)["correlation_id"] == OTHER_ID
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "from-extra",
+        "abc\r\nInjected: 1",
+        OTHER_ID + "\n",
+        OTHER_ID + "0",
+        "PAYEE-ACME-10.00",
+        12345,
+        ["x"],
+        None,
+    ],
+)
+def test_a_correlation_id_extra_that_is_not_id_shaped_is_dropped(capsys, bad):
+    configure_logging(service="api")
+    contextvars.Context().run(
+        logging.getLogger("t").info, "e", extra={"kp_correlation_id": bad}
+    )
+    out = capsys.readouterr().out
+    assert "correlation_id" not in json.loads(out)
+    for leaked in ("from-extra", "Injected", "ACME", "12345"):
+        assert leaked not in out
 
 
 def test_service_cannot_be_overridden_by_an_extra(capsys):
@@ -282,6 +318,125 @@ def test_configure_logging_applies_the_level(capsys):
 def test_configure_logging_accepts_a_lower_case_level():
     configure_logging(service="api", level="debug")
     assert logging.getLogger().level == logging.DEBUG
+
+
+def test_configure_logging_with_an_unknown_level_changes_nothing():
+    root = logging.getLogger()
+    configure_logging(service="api", level="ERROR")
+    handlers, level = list(root.handlers), root.level
+    with pytest.raises(ValueError, match="log level"):
+        configure_logging(service="worker", level="loud")
+    assert root.handlers == handlers
+    assert root.level == level == logging.ERROR
+
+
+def test_configure_logging_with_an_unknown_level_installs_no_handler():
+    root = logging.getLogger()
+    before = list(root.handlers)
+    with pytest.raises(ValueError, match="log level"):
+        configure_logging(service="api", level="loud")
+    assert root.handlers == before
+
+
+def _recurse_forever() -> None:
+    _recurse_forever()
+
+
+def test_exception_frames_keep_only_the_last_25(capsys):
+    configure_logging(service="api")
+    try:
+        _recurse_forever()
+    except RecursionError:
+        logging.getLogger("t").exception("unexpected_error")
+    frames = last_line(capsys)["exc_frames"]
+    assert len(frames) == 25
+    assert all(frame.endswith(":_recurse_forever") for frame in frames)
+
+
+def test_exception_frames_are_all_kept_when_there_are_25_or_fewer(capsys):
+    configure_logging(service="api")
+
+    def nest(depth: int) -> None:
+        if depth == 0:
+            raise ValueError
+        nest(depth - 1)
+
+    try:
+        nest(23)  # 24 nest frames plus this test's own frame
+    except ValueError:
+        logging.getLogger("t").exception("unexpected_error")
+    frames = last_line(capsys)["exc_frames"]
+    assert len(frames) == 25
+    assert frames[0].endswith(
+        ":test_exception_frames_are_all_kept_when_there_are_25_or_fewer"
+    )
+
+
+class _BrokenStdout:
+    """A stdout whose write fails the way a full disk or a closed pipe does."""
+
+    def write(self, text: str) -> int:
+        raise OSError("disk full SECRET-EXC")
+
+    def flush(self) -> None:
+        return None
+
+
+LEAKS = (
+    "PAYEE-ACME-10.00",
+    "SECRET-ARG",
+    "SECRET-EXC",
+    "disk full",
+    "signin failed",
+    "Traceback",
+    "Message:",
+    "Arguments:",
+)
+
+
+def test_a_failed_stdout_write_leaks_nothing_to_stderr(capsys, monkeypatch):
+    configure_logging(service="api")
+    monkeypatch.setattr(sys, "stdout", _BrokenStdout())
+    logging.getLogger("t").info("signin failed for %s", "PAYEE-ACME-10.00")
+    err = capsys.readouterr().err
+    assert err == "logging failure\n"
+    for leaked in LEAKS:
+        assert leaked not in err
+
+
+def test_a_formatter_failure_leaks_nothing_to_stderr(capsys, monkeypatch):
+    def broken_format(self, record):
+        raise ValueError("disk full SECRET-EXC")
+
+    configure_logging(service="api")
+    monkeypatch.setattr(SafeJsonFormatter, "format", broken_format)
+    logging.getLogger("t").info("signin failed for %s", "SECRET-ARG")
+    captured = capsys.readouterr()
+    assert captured.err == "logging failure\n"
+    assert captured.out == ""
+    for leaked in LEAKS:
+        assert leaked not in captured.err
+
+
+def test_a_failure_to_report_a_logging_failure_is_swallowed(monkeypatch):
+    class BrokenStderr:
+        def write(self, text: str) -> int:
+            raise OSError("stderr closed")
+
+    configure_logging(service="api")
+    monkeypatch.setattr(sys, "stdout", _BrokenStdout())
+    monkeypatch.setattr(sys, "stderr", BrokenStderr())
+    logging.getLogger("t").info("e")  # must not raise
+
+
+def test_a_huge_int_extra_neither_crashes_nor_leaks(capsys):
+    configure_logging(service="api")
+    logging.getLogger("t").info("e", extra={"kp_status": 10**5000, "kp_result": "ok"})
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    line = json.loads(captured.out)
+    assert line["status"] == "<int>"
+    assert line["result"] == "ok"
 
 
 def test_configure_logging_writes_to_stdout_not_stderr(capsys):

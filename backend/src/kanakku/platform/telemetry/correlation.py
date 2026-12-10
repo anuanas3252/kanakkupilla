@@ -24,7 +24,16 @@ REQUEST_ID_HEADER: Final = b"x-request-id"
 CORRELATION_ID_HEADER: Final = b"x-correlation-id"
 
 # The 36 characters of a UUID with hyphens. `fullmatch` allows no trailing newline.
-_REQUEST_ID: Final = re.compile(r"[0-9a-fA-F-]{36}")
+_CORRELATION_ID: Final = re.compile(r"[0-9a-fA-F-]{36}")
+
+
+def is_correlation_id(value: str) -> bool:
+    """Return True if `value` has the shape of a correlation ID.
+
+    The middleware applies this to `X-Request-ID`, and the log formatter applies it to
+    a `correlation_id` extra, so neither writes text a client or a caller chose freely.
+    """
+    return _CORRELATION_ID.fullmatch(value) is not None
 
 
 def current_correlation_id() -> str:
@@ -41,7 +50,7 @@ def _incoming_request_id(scope: Scope) -> str | None:
     for name, value in scope.get("headers", ()):
         if name == REQUEST_ID_HEADER:
             text = value.decode("latin-1")
-            return text if _REQUEST_ID.fullmatch(text) else None
+            return text if is_correlation_id(text) else None
     return None
 
 
