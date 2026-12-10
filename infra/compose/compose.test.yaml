@@ -1,0 +1,59 @@
+# Disposable PostgreSQL for integration tests (ARCHITECTURE 14.1). Data lives in tmpfs and
+# goes away with the container. Use the Makefile: make setup-secrets ENV=test, then
+# make test-stack-up and make test-stack-down (always with -p kanakku-test).
+name: kanakku-test
+
+services:
+  postgres:
+    # PostgreSQL 18.7 with pgvector, pinned by the multi-arch index digest of the pg18 tag.
+    image: pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=100"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password
+    secrets:
+      - pg_superuser_password
+      - pg_kanakku_migrator_password
+      - pg_kanakku_api_password
+      - pg_kanakku_ai_password
+      - pg_kanakku_indexer_password
+      - pg_kanakku_worker_password
+      - pg_kanakku_dispatcher_password
+      - pg_kanakku_backup_password
+    volumes:
+      - ../postgres/init:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/postgresql
+    ports:
+      - "127.0.0.1:${KANAKKU_TEST_PG_PORT:-55432}:5432"
+    healthcheck:
+      # TCP, not the socket: during init the temporary server listens on the socket only,
+      # so the check passes only once the init scripts have finished.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--port=5432", "--username=postgres", "--dbname=kanakku"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    # The entrypoint starts as root to prepare the data directory, then drops to postgres.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+
+secrets:
+  pg_superuser_password:
+    file: ../secrets/test/pg_superuser_password
+  pg_kanakku_migrator_password:
+    file: ../secrets/test/pg_kanakku_migrator_password
+  pg_kanakku_api_password:
+    file: ../secrets/test/pg_kanakku_api_password
+  pg_kanakku_ai_password:
+    file: ../secrets/test/pg_kanakku_ai_password
+  pg_kanakku_indexer_password:
+    file: ../secrets/test/pg_kanakku_indexer_password
+  pg_kanakku_worker_password:
+    file: ../secrets/test/pg_kanakku_worker_password
+  pg_kanakku_dispatcher_password:
+    file: ../secrets/test/pg_kanakku_dispatcher_password
+  pg_kanakku_backup_password:
+    file: ../secrets/test/pg_kanakku_backup_password
