@@ -6,6 +6,8 @@
     "moduleResolution": "bundler",
     "moduleDetection": "force",
     "jsx": "react-jsx",
+    "allowJs": true,
+    "checkJs": true,
     "types": ["vite/client", "node"],
     "paths": {
       "@/*": ["./src/*"]
