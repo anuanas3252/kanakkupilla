@@ -26,18 +26,22 @@ INFRA_SCRIPTS := ../infra/scripts
 # Web commands run the apps/web package scripts through pnpm. They need the dependencies from
 # pnpm-lock.yaml: run `pnpm install --frozen-lockfile` after cloning and after the lockfile changes.
 PNPM_WEB := pnpm --filter web
+# The generated web client (packages/api-client). ESLint skips src/generated; tsc checks it.
+PNPM_CLIENT := pnpm --filter @kanakku/api-client
 
 .PHONY: lint typecheck boundaries test-unit
-lint: ## Lint and check formatting (ruff, ESLint, raw-colour check) of the backend, infra/scripts and web
+lint: ## Lint and check formatting (ruff, ESLint, raw-colour check) of the backend, infra/scripts, web and api-client
 	$(UV_RUN) ruff check
 	$(UV_RUN) ruff check --ignore T201 $(INFRA_SCRIPTS)
 	$(UV_RUN) ruff format --check . $(INFRA_SCRIPTS)
 	$(PNPM_WEB) lint
+	$(PNPM_CLIENT) lint
 	node apps/web/scripts/check-design-tokens.mjs
 
-typecheck: ## Type-check the backend, its tests, infra/scripts and web (mypy strict, tsc strict)
+typecheck: ## Type-check the backend, its tests, infra/scripts, web and api-client (mypy strict, tsc strict)
 	$(UV_RUN) mypy src tests $(INFRA_SCRIPTS)
 	$(PNPM_WEB) typecheck
+	$(PNPM_CLIENT) typecheck
 
 boundaries: ## Check import boundaries (import-linter contracts and architecture tests)
 	$(UV_RUN) lint-imports
@@ -79,6 +83,27 @@ test-int: ## Start a fresh test stack, run the integration tests, then always re
 	trap '$(MAKE) --no-print-directory test-stack-down' EXIT; \
 	$(MAKE) --no-print-directory test-stack-up; \
 	$(UV_RUN) pytest tests/integration -n $(TEST_INT_WORKERS)
+
+# --- API contract and generated client (AD-19, FRE-05, CON-08) ---
+# packages/api-client holds the committed OpenAPI document (openapi.json) and the web client
+# generated from it (src/generated). `gen-client` writes both. The export runs offline: it builds
+# the app with dummy settings and needs no database. `test-contract` fails when a change to the API
+# has not been followed by `make gen-client` and a commit: the snapshot test checks openapi.json,
+# and the diff checks the generated client, including a file that the generator newly writes.
+# The Schemathesis run needs the database, so it is part of `make test-int`.
+CLIENT_DIR := packages/api-client
+
+.PHONY: gen-client test-contract
+gen-client: ## Export the OpenAPI document and regenerate the web client in packages/api-client
+	$(UV_RUN) python -m kanakku.entrypoints.export_openapi ../$(CLIENT_DIR)/openapi.json
+	$(PNPM_CLIENT) generate
+
+test-contract: ## Check the OpenAPI snapshot, then that regenerating the web client changes nothing
+	$(UV_RUN) pytest tests/contract
+	$(MAKE) --no-print-directory gen-client
+	git diff --exit-code -- $(CLIENT_DIR)
+	@untracked="$$(git ls-files --others --exclude-standard -- $(CLIENT_DIR))"; \
+		test -z "$$untracked" || { echo "test-contract: gen-client wrote files that git does not track:" >&2; echo "$$untracked" >&2; exit 1; }
 
 # --- Images ---
 # kanakku/api is the python-base image with the api extra. kanakku/caddy-web is the web bundle
