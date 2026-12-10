@@ -5,21 +5,36 @@ them by hand, start the stack with `make setup-secrets ENV=test` and
 `make test-stack-up`, then run pytest from backend/.
 """
 
+import base64
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Protocol
 
 import pytest
 from filelock import FileLock
+from pydantic import SecretStr
 from sqlalchemy import Engine
 from sqlalchemy.engine import URL
+from starlette.testclient import TestClient
 
 from kanakku.kernel.clock import FixedClock
+from kanakku.platform.config import Settings
 from kanakku.platform.db import maintenance
 from kanakku.platform.db.engine import create_db_engine
 from kanakku.platform.db.uow import UowFactory, make_uow_factory
 from kanakku.platform.security.crypto import Sealer
+from kanakku.platform.security.session import SESSION_COOKIE
+from tests.factories.identity import SeededOwner, seed_owner
+from tests.integration.api_clients import (
+    ORIGIN,
+    SIGN_IN,
+    TEST_APP_KEY,
+    SignedIn,
+    open_api_client,
+    totp_code,
+)
 from tests.integration.harness import (
+    ALEMBIC_INI,
     API_STATEMENT_TIMEOUT_MS,
     MIGRATOR,
     admin_url,
@@ -112,9 +127,78 @@ def sealer() -> Sealer:
     """A sealer with one fixed test key, version 1 (ruling G6).
 
     `tests.factories.identity.seed_owner` seals the TOTP secret with it, and the code
-    under test opens the secret with the same sealer.
+    under test opens the secret with the same sealer. `api_settings` gives the app the
+    same key.
     """
-    return Sealer({1: b"\x01" * 32}, 1)
+    return Sealer({1: TEST_APP_KEY}, 1)
+
+
+@pytest.fixture(scope="session")
+def api_settings(worker_db: str, tmp_path_factory: pytest.TempPathFactory) -> Settings:
+    """The API's settings for this worker's database, as kanakku_api (Task 18).
+
+    The app key ring holds `TEST_APP_KEY` as version 1, the key of `sealer`. The
+    secrets directory is an empty one of its own, so nothing is read from
+    `/run/secrets`.
+    """
+    url = role_url("kanakku_api", worker_db)
+    app_key = f"1:{base64.b64encode(TEST_APP_KEY).decode('ascii')}"
+    return Settings(
+        environment="test",
+        public_origin=ORIGIN,
+        db_host=url.host,
+        db_port=url.port,
+        db_name=worker_db,
+        db_user="kanakku_api",
+        db_password=SecretStr(url.password or ""),
+        app_encryption_key=SecretStr(app_key),
+        statement_timeout_ms=API_STATEMENT_TIMEOUT_MS,
+        alembic_dir=ALEMBIC_INI.parent / "alembic",
+        _secrets_dir=tmp_path_factory.mktemp("no-secrets"),
+    )
+
+
+@pytest.fixture
+def owner(migrator_engine: Engine, sealer: Sealer) -> SeededOwner:
+    """The single owner, seeded as the migrator (ruling G5) with the default login."""
+    return seed_owner(migrator_engine, sealer)
+
+
+@pytest.fixture
+def api_client(api_settings: Settings, clock: FixedClock) -> Iterator[TestClient]:
+    """A client of `build_app(api_settings, clock=clock)` (Task 18).
+
+    Base URL `https://kanakku.test`; every request sends `Origin: https://kanakku.test`,
+    and cookies are kept.
+    """
+    with open_api_client(api_settings, clock) as client:
+        yield client
+
+
+@pytest.fixture
+def signed_in(
+    api_client: TestClient, owner: SeededOwner, clock: FixedClock
+) -> SignedIn:
+    """`api_client` after a real TOTP sign-in of `owner` at the clock's time (Task 18).
+
+    That uses up the TOTP step of `clock.now()`: a later TOTP sign-in in the same test
+    must advance the clock by a step first.
+    """
+    response = api_client.post(
+        SIGN_IN,
+        json={
+            "login": owner.login,
+            "password": owner.password,
+            "totp_code": totp_code(owner, clock),
+        },
+    )
+    assert response.status_code == 200, response.text
+    return SignedIn(
+        client=api_client,
+        owner=owner,
+        csrf_token=response.json()["csrf_token"],
+        session_token=api_client.cookies[SESSION_COOKIE],
+    )
 
 
 @pytest.fixture

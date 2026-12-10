@@ -1,7 +1,14 @@
+import hashlib
+
 import pytest
 
 from kanakku.kernel.errors import ValidationFailed
-from kanakku.modules.identity.domain.login import login_fingerprint, normalize_login
+from kanakku.modules.identity.domain.login import (
+    fold_login,
+    is_valid_login,
+    login_fingerprint,
+    normalize_login,
+)
 
 
 def test_normalize_login_case_space_and_width():
@@ -68,10 +75,59 @@ def test_normalize_login_error_names_the_field_and_hides_the_input():
         assert "l0gin" not in text
 
 
-def test_login_fingerprint_is_the_sha256_of_the_login():
-    # FIPS 180-2 test vector for "abc".
-    assert login_fingerprint("abc") == bytes.fromhex(
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+def test_login_fingerprint_is_hmac_sha256_under_the_key():
+    # RFC 4231 test case 6: a 131-byte key, longer than the block size.
+    key = b"\xaa" * 131
+    data = "Test Using Larger Than Block-Size Key - Hash Key First"
+    assert login_fingerprint(data, key) == bytes.fromhex(
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
     )
-    assert len(login_fingerprint("owner")) == 32
-    assert login_fingerprint("owner") != login_fingerprint("owner2")
+
+
+def test_login_fingerprint_is_32_bytes_and_depends_on_login_and_key():
+    key = bytes(range(32))
+    other_key = bytes(range(1, 33))
+    assert len(login_fingerprint("owner", key)) == 32
+    assert login_fingerprint("owner", key) == login_fingerprint("owner", key)
+    assert login_fingerprint("owner", key) != login_fingerprint("owner2", key)
+    assert login_fingerprint("owner", key) != login_fingerprint("owner", other_key)
+    # Not the plain SHA-256, which a dictionary could reverse from a backup.
+    assert login_fingerprint("owner", key) != hashlib.sha256(b"owner").digest()
+
+
+def test_login_fingerprint_refuses_a_short_key():
+    with pytest.raises(ValueError, match="at least 32 bytes"):
+        login_fingerprint("owner", b"\x01" * 31)
+
+
+def test_login_fingerprint_never_raises_for_text_without_a_utf8_form():
+    # A lone surrogate has no UTF-8 form. Sign-in fingerprints whatever was typed.
+    assert len(login_fingerprint("\ud800ownr", bytes(range(32)))) == 32
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (" OWNER ", "owner"),
+        ("\uff4f\uff57\uff4e\uff45\uff52", "owner"),
+        ("a b", "a b"),  # folded, but not checked
+        ("", ""),
+        ("owner\x00", "owner\x00"),
+    ],
+)
+def test_fold_login_applies_nfkc_trim_and_casefold_without_checking(raw, expected):
+    assert fold_login(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("login", "valid"),
+    [("owner", True), ("a b", False), ("", False), ("OWNER", False), ("x" * 65, False)],
+)
+def test_is_valid_login_checks_the_pattern_of_a_folded_login(login, valid):
+    assert is_valid_login(login) is valid
+
+
+def test_normalize_login_is_fold_then_check():
+    for raw in (" Owner ", "\u212aanas", "Stra\u00dfe"):
+        assert normalize_login(raw) == fold_login(raw)
+        assert is_valid_login(fold_login(raw))

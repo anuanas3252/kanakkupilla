@@ -118,6 +118,57 @@ def test_the_service_names_the_app():
     assert build().title == "kanakku-test"
 
 
+# --- Public routers -------------------------------------------------------------------
+
+
+def public_router() -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/health/public", operation_id="getPublicProbe")
+    def get_public() -> dict[str, str]:
+        return {"public": "ok"}
+
+    return router
+
+
+def test_public_routers_skip_the_dependencies():
+    app = build(
+        dependencies=[Depends(require_sign_in)], public_routers=[public_router()]
+    )
+    client = TestClient(app)
+    assert client.get("/probe").status_code == 401
+    r = client.get("/health/public")
+    assert r.status_code == 200
+    assert r.json() == {"public": "ok"}
+    assert r.headers["X-Correlation-ID"]
+
+
+def test_public_routers_document_only_their_own_responses():
+    paths = build(public_routers=[public_router()]).openapi()["paths"]
+    assert set(paths["/health/public"]["get"]["responses"]) == {"200"}
+
+
+def test_without_public_routers_nothing_else_is_public():
+    app = build(dependencies=[Depends(require_sign_in)])
+    assert TestClient(app).get("/health/public").status_code == 404
+
+
+# --- Slash redirects ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/probe/"), ("POST", "/items/"), ("GET", "/health/live/")],
+)
+def test_a_trailing_slash_is_not_found_and_never_redirected(method, path):
+    # Behind the proxy the app sees http, so a redirect would point at http:// (and a
+    # redirected request would reach the route by another URL). There is none.
+    r = TestClient(build()).request(method, path, follow_redirects=False)
+    assert r.status_code == 404
+    assert "location" not in r.headers
+    assert r.headers["content-type"] == PROBLEM_JSON
+
+
 # --- OpenAPI --------------------------------------------------------------------------
 
 
