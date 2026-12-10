@@ -32,11 +32,17 @@ SINGLETON_INJECTION = (
 )
 # react-dom 19 creates this <style> only for a `<style href precedence>` element. It
 # is in every React 19 bundle and the app renders no such element, so the allowlist
-# names it.
+# names it, for exactly one place. This is the form in the production bundle of
+# eab6782, with the props that react-dom rewrites just before the call.
 REACT_DOM_HOISTABLE_STYLE = (
-    "return r=(e.ownerDocument||e).createElement(`style`),z(r),np(r,`style`,a),"
+    'var a=E({},n,{"data-href":n.href,"data-precedence":n.precedence,'
+    "href:null,precedence:null});"
+    "return r=(e.ownerDocument||e).createElement(`style`),Ut(r),np(r,`style`,a),"
     "Vm(r,n.precedence,e),t.instance=r;case`stylesheet`:"
 )
+# The idiom that libraries use for iframes and shadow roots. It has the same call, but
+# not react-dom's neighbours.
+COPIED_IDIOM = "(n.ownerDocument||document).createElement(`style`)"
 SONNER_MARKER = "`data-sonner-toaster`"
 SONNER_RULES = "[data-sonner-toaster]{position:fixed;width:var(--width)}"
 
@@ -45,15 +51,18 @@ def _dist(
     tmp_path: Path,
     js: str = "console.log(`ok`);",
     *,
+    react: bool = True,
     css: str | None = "body{margin:0}",
     html: str | None = "<!doctype html><div id=root></div>",
     name: str = "dist",
 ) -> Path:
+    """Write a build directory. Like a real bundle, it holds react-dom's code once."""
     dist = tmp_path / name
     (dist / "assets").mkdir(parents=True)
     if html is not None:
         (dist / "index.html").write_text(html, encoding="utf-8")
-    (dist / "assets" / "index-abc123.js").write_text(js, encoding="utf-8")
+    script = (REACT_DOM_HOISTABLE_STYLE if react else "") + js
+    (dist / "assets" / "index-abc123.js").write_text(script, encoding="utf-8")
     if css is not None:
         (dist / "assets" / "index-abc123.css").write_text(css, encoding="utf-8")
     return dist
@@ -160,14 +169,15 @@ def test_a_style_attribute_in_the_html_fails(tmp_path, capsys):
 
 
 def test_the_react_dom_hoistable_style_is_allowed(tmp_path, capsys):
-    status, output = _run(_dist(tmp_path, REACT_DOM_HOISTABLE_STYLE), capsys)
+    status, output = _run(_dist(tmp_path, ""), capsys)
 
     assert status == 0, output
+    assert "react-dom-hoistable-style x1" in output
 
 
 def test_the_allowlist_is_not_a_blanket_for_style_elements(tmp_path, capsys):
     """A known injector in the same file does not hide an unknown one."""
-    js = REACT_DOM_HOISTABLE_STYLE + SONNER_INJECTION + SINGLETON_INJECTION
+    js = SONNER_INJECTION + SINGLETON_INJECTION
 
     status, output = _run(_dist(tmp_path, js), capsys)
 
@@ -186,7 +196,51 @@ def test_the_allowlist_does_not_cover_a_hit_that_only_looks_like_the_allowed_for
     assert status == 1
 
 
-def test_every_allowance_names_a_rule_and_gives_a_reason():
+def test_the_allowlist_does_not_cover_the_copied_idiom(tmp_path, capsys):
+    """A library that copies react-dom's call is a new injector, not the audited one."""
+    status, output = _run(_dist(tmp_path, COPIED_IDIOM), capsys)
+
+    assert status == 1
+    assert "style-element" in output
+    assert "ownerDocument||document" in output
+
+
+def test_a_second_hit_of_an_allowance_fails_and_names_the_counts(tmp_path, capsys):
+    """Two hits of react-dom's form: one of them may be a new injector."""
+    status, output = _run(_dist(tmp_path, REACT_DOM_HOISTABLE_STYLE), capsys)
+
+    assert status == 1
+    assert "allowance-count" in output
+    assert "react-dom-hoistable-style" in output
+    assert "expected 1" in output
+    assert "found 2" in output
+
+
+def test_the_hits_of_an_allowance_are_counted_over_the_whole_bundle(tmp_path, capsys):
+    dist = _dist(tmp_path, "")
+    other = dist / "assets" / "chunk.js"
+    other.write_text(REACT_DOM_HOISTABLE_STYLE, encoding="utf-8")
+
+    status, output = _run(dist, capsys)
+
+    assert status == 1
+    assert "found 2" in output
+    assert "chunk.js" in output
+
+
+def test_an_allowance_with_no_hit_is_stale_and_fails(tmp_path, capsys):
+    """If a React upgrade moves the code, the entry must be audited again."""
+    status, output = _run(_dist(tmp_path, "x(1);", react=False), capsys)
+
+    assert status == 1
+    assert "allowance-count" in output
+    assert "react-dom-hoistable-style" in output
+    assert "expected 1" in output
+    assert "found 0" in output
+    assert "stale" in output
+
+
+def test_every_allowance_names_a_rule_gives_a_reason_and_a_count():
     rules = {rule.name for rule in check.FORBIDDEN}
 
     assert check.ALLOWED
@@ -194,13 +248,14 @@ def test_every_allowance_names_a_rule_and_gives_a_reason():
     for allowance in check.ALLOWED:
         assert allowance.rule in rules
         assert len(allowance.reason) > 40, allowance.name
+        assert allowance.expected >= 1, allowance.name
 
 
 def test_the_allowlist_holds_only_the_one_reported_injector():
     """Adding an entry is a decision: update the ADR and the audit, then this test."""
-    names = [allowance.name for allowance in check.ALLOWED]
+    entries = [(allowance.name, allowance.expected) for allowance in check.ALLOWED]
 
-    assert names == ["react-dom-hoistable-style"]
+    assert entries == [("react-dom-hoistable-style", 1)]
 
 
 # --- sonner's stylesheet ---

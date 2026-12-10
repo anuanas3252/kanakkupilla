@@ -12,9 +12,11 @@ through the CSSOM (`el.style.x = ...`) and a constructable stylesheet in
 The check scans the built JavaScript and HTML for the forms that add a <style>
 element (FORBIDDEN). A hit passes only when it lies inside a match of an ALLOWED
 entry. Every allowed entry is a known injector that the audit in ADR 0001 reported,
-with the reason it is acceptable. Anything else fails, so a library that starts to
-inject a style element, or an upgrade that brings back an old injection (sonner,
-react-style-singleton), turns the check red.
+with the reason it is acceptable and the number of places the audit found it. Anything
+else fails, so a library that starts to inject a style element, or an upgrade that
+brings back an old injection (sonner, react-style-singleton), turns the check red. An
+entry must match exactly its audited count. More hits could be a new injector that
+hides behind the entry. Fewer hits mean the entry is stale, so the audit is due again.
 
 It also checks the other half of the sonner fix. sonner no longer injects its rules,
 so when the bundle contains sonner, the built CSS must contain sonner's rules. If the
@@ -41,6 +43,13 @@ READ_SUFFIXES = SCRIPT_SUFFIXES | HTML_SUFFIXES | CSS_SUFFIXES
 # What sonner writes into its own markup. It is in the bundle exactly when sonner is.
 SONNER_MARKER = "data-sonner-toaster"
 SONNER_RULE = "sonner-css-missing"
+# The rule name of a finding about the number of hits of an allowance.
+COUNT_RULE = "allowance-count"
+COUNT_WHY = (
+    "an allowance matched a different number of places than the audit reported: "
+    "more may hide a new injector, fewer mean the entry is stale. Audit again, then "
+    "update ALLOWED and ADR 0001"
+)
 
 # How much of a bundle line a finding shows. A bundle is one long line, so a finding
 # never prints the whole line.
@@ -64,11 +73,16 @@ class Rule:
 
 @dataclass(frozen=True)
 class Allowance:
-    """A known injector. A hit of `rule` inside a match of `context` is allowed."""
+    """A known injector. A hit of `rule` inside a match of `context` is allowed.
+
+    `expected` is the number of hits in a whole bundle that the audit reported. The
+    check fails when the bundle has more or fewer.
+    """
 
     name: str
     rule: str
     context: re.Pattern[str]
+    expected: int
     reason: str
 
 
@@ -130,10 +144,19 @@ ALLOWED = (
     Allowance(
         name="react-dom-hoistable-style",
         rule="style-element",
+        # The anchor is react-dom's own code just before the call: the props that it
+        # rewrites for a hoistable style (`href:null,precedence:null`). A library that
+        # only copies the `(x.ownerDocument||y).createElement("style")` idiom is not
+        # matched. If a React upgrade changes this shape, the entry matches nothing, the
+        # count check fails, and the audit is done again.
         context=re.compile(
-            r"ownerDocument\s*\|\|\s*[\w$]+\s*\)\s*\.createElement\(\s*"
-            rf"({_QUOTE})style\1\s*\)"
+            r"precedence\s*:\s*null[^;]{0,6};\s*return\s+[\w$]+\s*=\s*"
+            r"\(\s*[\w$]+\.ownerDocument\s*\|\|\s*[\w$]+\s*\)\s*"
+            rf"\.createElement\(\s*({_QUOTE})style\1\s*\)"
         ),
+        # Counted in the production bundle of eab6782 and in a full-surface bundle with
+        # sonner and a Radix Dialog: one place, in react-dom.
+        expected=1,
         reason=(
             "react-dom 19 creates this <style> only for a `<style href precedence>` "
             "element that app code renders. The code is in every React 19 bundle and "
@@ -170,9 +193,9 @@ def _allowed_by(rule: Rule, text: str) -> list[tuple[Allowance, list[range]]]:
 
 def _scan_text(
     path: str, text: str, *, html: bool
-) -> tuple[list[Finding], dict[str, int]]:
+) -> tuple[list[Finding], dict[str, list[Finding]]]:
     findings: list[Finding] = []
-    allowed_hits: dict[str, int] = {}
+    allowed_hits: dict[str, list[Finding]] = {}
     for rule in FORBIDDEN:
         if rule.html_only and not html:
             continue
@@ -186,19 +209,38 @@ def _scan_text(
                 ),
                 None,
             )
-            if covered_by is not None:
-                count = allowed_hits.get(covered_by.name, 0)
-                allowed_hits[covered_by.name] = count + 1
-                continue
             snippet = _snippet(text, match.start(), match.end())
-            findings.append(Finding(path, rule.name, snippet))
+            hit = Finding(path, rule.name, snippet)
+            if covered_by is not None:
+                allowed_hits.setdefault(covered_by.name, []).append(hit)
+            else:
+                findings.append(hit)
     return findings, allowed_hits
+
+
+def _count_findings(allowed_hits: dict[str, list[Finding]]) -> list[Finding]:
+    """Check each allowance against the number of hits that the audit reported."""
+    findings: list[Finding] = []
+    for allowance in ALLOWED:
+        hits = allowed_hits.get(allowance.name, [])
+        found = len(hits)
+        if found == allowance.expected:
+            continue
+        counts = f"{allowance.name}: expected {allowance.expected}, found {found}"
+        if not hits:
+            findings.append(
+                Finding("(bundle)", COUNT_RULE, f"{counts}; the entry is stale")
+            )
+        for hit in hits:
+            findings.append(Finding(hit.path, COUNT_RULE, f"{counts}: {hit.snippet}"))
+    return findings
 
 
 def scan(dist: Path) -> tuple[list[Finding], int, dict[str, int]]:
     """Scan a build directory.
 
-    Return the findings, the number of files read, and the allowed hits by name.
+    Return the findings, the number of files read, and the number of allowed hits by
+    allowance name. A finding also covers an allowance with a wrong number of hits.
     """
     if not (dist / "index.html").is_file():
         raise CheckError(f"{dist}/index.html is missing, so the build wrote no bundle")
@@ -207,7 +249,7 @@ def scan(dist: Path) -> tuple[list[Finding], int, dict[str, int]]:
         raise CheckError(f"no script file (.js, .mjs or .cjs) found in {dist}")
 
     findings: list[Finding] = []
-    allowed_hits: dict[str, int] = {}
+    allowed_hits: dict[str, list[Finding]] = {}
     read = 0
     sonner_in = ""
     css_has_sonner = False
@@ -224,15 +266,17 @@ def scan(dist: Path) -> tuple[list[Finding], int, dict[str, int]]:
             sonner_in = name
         new, hits = _scan_text(name, text, html=path.suffix in HTML_SUFFIXES)
         findings.extend(new)
-        for allowance_name, count in hits.items():
-            allowed_hits[allowance_name] = allowed_hits.get(allowance_name, 0) + count
+        for allowance_name, found in hits.items():
+            allowed_hits.setdefault(allowance_name, []).extend(found)
+    findings.extend(_count_findings(allowed_hits))
     if sonner_in and not css_has_sonner:
         message = (
             f"sonner is bundled but no CSS file has its rules ({SONNER_MARKER}); "
             "import sonner/dist/styles.css in shared/ui"
         )
         findings.append(Finding(sonner_in, SONNER_RULE, message))
-    return findings, read, allowed_hits
+    counts = {name: len(hits) for name, hits in allowed_hits.items()}
+    return findings, read, counts
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -260,6 +304,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for rule in FORBIDDEN:
             if any(finding.rule == rule.name for finding in findings):
                 print(f"{rule.name}: {rule.why}", file=sys.stderr)
+        if any(finding.rule == COUNT_RULE for finding in findings):
+            print(f"{COUNT_RULE}: {COUNT_WHY}", file=sys.stderr)
         return 1
 
     allowed = ", ".join(f"{name} x{n}" for name, n in sorted(allowed_hits.items()))
