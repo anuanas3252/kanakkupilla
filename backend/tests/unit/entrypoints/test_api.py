@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 import uvicorn.config
@@ -147,6 +148,14 @@ def test_the_routes_and_their_operation_ids(build):
         ("/api/v1/auth/sessions", "get", "listSessions"),
         ("/api/v1/auth/sessions/revoke-all", "post", "revokeAllSessions"),
         ("/api/v1/auth/step-up", "post", "stepUp"),
+        ("/api/v1/auth/password", "post", "changePassword"),
+        ("/api/v1/auth/recovery-codes", "post", "regenerateRecoveryCodes"),
+        ("/api/v1/auth/totp/enrolments", "post", "startTotpEnrolment"),
+        (
+            "/api/v1/auth/totp/enrolments/{enrolment_id}/confirm",
+            "post",
+            "confirmTotpEnrolment",
+        ),
         ("/health/live", "get", "getHealthLive"),
         ("/health/ready", "get", "getHealthReady"),
     }
@@ -227,6 +236,25 @@ def test_extra_routers_are_behind_the_gate(build):
     assert response.json()["code"] == "unauthenticated"
 
 
+CONFIRM_TEMPLATE = "/api/v1/auth/totp/enrolments/{enrolment_id}/confirm"
+CREDENTIAL_ROUTES = [
+    ("/api/v1/auth/password", 204),
+    ("/api/v1/auth/recovery-codes", 200),
+    ("/api/v1/auth/totp/enrolments", 201),
+    (CONFIRM_TEMPLATE, 204),
+]
+
+
+@pytest.mark.parametrize(("path", "status"), CREDENTIAL_ROUTES)
+def test_the_credential_routes_document_their_success_and_problem_responses(
+    build, path, status
+):
+    operation = build().openapi()["paths"][path]["post"]
+    assert {str(status), "401", "422", "503"} <= set(operation["responses"])
+    if path == CONFIRM_TEMPLATE:
+        assert {"404", "409", "429"} <= set(operation["responses"])
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
@@ -235,6 +263,10 @@ def test_extra_routers_are_behind_the_gate(build):
         ("GET", "/api/v1/auth/sessions"),
         ("POST", "/api/v1/auth/sessions/revoke-all"),
         ("POST", "/api/v1/auth/step-up"),
+        ("POST", "/api/v1/auth/password"),
+        ("POST", "/api/v1/auth/recovery-codes"),
+        ("POST", "/api/v1/auth/totp/enrolments"),
+        ("POST", f"/api/v1/auth/totp/enrolments/{UUID(int=7)}/confirm"),
     ],
 )
 def test_the_session_routes_are_behind_the_gate(build, method, path):

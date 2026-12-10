@@ -51,14 +51,15 @@ LOGIN_HASH = hashlib.sha256(b"owner").digest()
 OPEN_SESSION = text(
     "SELECT identity.open_session(:session_id, :owner_id, :token_hash, :at,"
     " CAST(:absolute_expires_at AS timestamptz), :totp_step, :recovery_code_id,"
-    " :user_agent_class, :attempt_id, :login_hash, :audit_id, :correlation_id)"
+    " :user_agent_class, :attempt_id, :login_hash, :audit_id, :correlation_id,"
+    " :expected_version)"
 )
 RESOLVE = text(
     "SELECT session_id, owner_id, step_up_at"
     " FROM identity.resolve_session(:token_hash, :at, :idle_seconds)"
 )
 LOOKUP = text(
-    "SELECT owner_id, password_hash, totp_secret_ct, totp_last_step"
+    "SELECT owner_id, password_hash, totp_secret_ct, totp_last_step, version"
     " FROM identity.signin_lookup(:login)"
 )
 THROTTLE = text(
@@ -90,6 +91,9 @@ CODES = text(
     "SELECT id, owner_id, used_at FROM identity.recovery_codes ORDER BY created_at, id"
 )
 TOTP_LAST_STEP = text("SELECT totp_last_step FROM identity.owners WHERE id = :id")
+SET_VERSION = text("UPDATE identity.owners SET version = :version WHERE id = :id")
+# A seeded owner starts at version 1, the column default.
+FIRST_VERSION = 1
 INSERT_ENROLMENT = text(
     "INSERT INTO identity.totp_enrolments (id, owner_id, secret_ct, expires_at)"
     " VALUES (:id, :owner_id, :secret_ct, :expires_at)"
@@ -153,6 +157,7 @@ def _open_params(
         "login_hash": LOGIN_HASH,
         "audit_id": new_id(),
         "correlation_id": _correlation_id(),
+        "expected_version": FIRST_VERSION,
     }
     params.update(overrides)
     return params
@@ -466,7 +471,7 @@ EXPECTED_FUNCTIONS = {
         "signin_lookup",
         "p_login text",
         "TABLE(owner_id uuid, password_hash text, totp_secret_ct bytea,"
-        " totp_last_step bigint)",
+        " totp_last_step bigint, version integer)",
     ),
     (
         "signin_throttle_state",
@@ -490,7 +495,8 @@ EXPECTED_FUNCTIONS = {
         " p_at timestamp with time zone,"
         " p_absolute_expires_at timestamp with time zone, p_totp_step bigint,"
         " p_recovery_code_id uuid, p_user_agent_class text, p_attempt_id uuid,"
-        " p_login_hash bytea, p_audit_id uuid, p_correlation_id text",
+        " p_login_hash bytea, p_audit_id uuid, p_correlation_id text,"
+        " p_expected_version integer",
         "void",
     ),
     (
@@ -607,6 +613,7 @@ def test_signin_lookup_finds_owner_by_login(api_uow, sealer, owner):
     secret = sealer.open(row.totp_secret_ct, aad=totp_aad(owner.owner_id))
     assert secret == RFC_SECRET.encode("ascii")
     assert row.totp_last_step == 0
+    assert row.version == FIRST_VERSION
     # Every other login is unknown and gives the same empty answer, never an error.
     for login in ["nobody", "Owner", " owner", "owner ", "owner\n", "", "x" * 5000]:
         assert _run(api_uow, LOOKUP, {"login": login}) == [], login
@@ -832,6 +839,18 @@ BAD_OPEN_ARGUMENTS = {
         {"correlation_id": "0" * 36 + "\n"},
         "p_correlation_id must be a correlation ID",
     ),
+    "expected_version_null": (
+        {"expected_version": None},
+        "p_expected_version must be a positive version",
+    ),
+    "expected_version_zero": (
+        {"expected_version": 0},
+        "p_expected_version must be a positive version",
+    ),
+    "expected_version_negative": (
+        {"expected_version": -1},
+        "p_expected_version must be a positive version",
+    ),
 }
 
 
@@ -915,6 +934,86 @@ def _wait_until_blocked(migrator_engine: Engine, second: dict[str, Any]) -> None
                     return
         time.sleep(0.02)
     pytest.fail("the second sign-in never waited for the first")
+
+
+# --- The credential version (migration 0004) -----------------------------------------
+
+
+@pytest.mark.parametrize("factor", ["totp", "recovery_code"])
+def test_open_session_refuses_a_changed_credential_version(
+    api_uow, migrator_engine, owner, factor
+):
+    """A sign-in names the owner version it checked; any other version refuses it.
+
+    A credential change bumps the version, so a sign-in that checked the old password
+    or TOTP secret cannot open a session once the change committed (KP003).
+    """
+    earlier = _open(api_uow, owner.owner_id, totp_step=_step(T0))
+    version = FIRST_VERSION + 1
+    with migrator_engine.begin() as c:
+        c.execute(SET_VERSION, {"version": version, "id": owner.owner_id})
+    if factor == "totp":
+        arguments: dict[str, Any] = {"totp_step": _step(T0) + 1}
+    else:
+        arguments = {"recovery_code_id": _code_ids(api_uow, owner.owner_id)[0]}
+    for stale in (version - 1, version + 1):
+        with pytest.raises(DBAPIError) as error:
+            _open(api_uow, owner.owner_id, expected_version=stale, **arguments)
+        # A fixed message: it never names either version.
+        _assert_fails(error, "KP003", "credentials_changed")
+    # The refusals wrote nothing: no session, no log row, no audit row, no used step,
+    # no burnt code, and no revocation of the earlier session.
+    [session] = _rows(migrator_engine, SESSIONS)
+    assert (session["id"], session["revoked_at"]) == (earlier.session_id, None)
+    assert len(_rows(migrator_engine, ATTEMPTS)) == 1
+    assert len(_rows(migrator_engine, AUDIT)) == 1
+    assert all(row["used_at"] is None for row in _rows(migrator_engine, CODES))
+    with migrator_engine.connect() as c:
+        assert c.scalar(TOTP_LAST_STEP, {"id": owner.owner_id}) == _step(T0)
+    # The version the owner has now opens the session.
+    opened = _open(api_uow, owner.owner_id, expected_version=version, **arguments)
+    assert opened.session_id in {row["id"] for row in _rows(migrator_engine, SESSIONS)}
+
+
+def test_open_session_checks_the_version_after_the_owner_lock(
+    api_uow, migrator_engine, owner
+):
+    """A credential change that holds the owner row when the sign-in arrives wins.
+
+    The sign-in waits on the owner lock, then reads the version the change committed
+    and refuses (KP003). A version read before the lock would still see the old one.
+    """
+    second: dict[str, Any] = {}
+
+    def sign_in_meanwhile() -> None:
+        try:
+            with api_uow(None) as u:
+                second["pid"] = u.session.scalar(text("SELECT pg_backend_pid()"))
+                u.session.execute(
+                    OPEN_SESSION, _open_params(owner.owner_id, totp_step=_step(T0))
+                )
+                u.commit()
+        except DBAPIError as error:
+            second["error"] = error
+
+    racer = threading.Thread(target=sign_in_meanwhile)
+    try:
+        with api_uow(principal_for_tests(owner.owner_id)) as change:
+            change.session.execute(
+                text("UPDATE identity.owners SET version = version + 1 WHERE id = :id"),
+                {"id": owner.owner_id},
+            )
+            racer.start()
+            _wait_until_blocked(migrator_engine, second)
+            change.commit()
+    finally:
+        if racer.is_alive():
+            racer.join(timeout=30)
+    assert not racer.is_alive()
+    assert sqlstate_of(second["error"]) == "KP003"
+    assert _rows(migrator_engine, SESSIONS) == []
+    with migrator_engine.connect() as c:
+        assert c.scalar(TOTP_LAST_STEP, {"id": owner.owner_id}) == 0
 
 
 # --- Owner scope (definer functions run with RLS off) --------------------------------

@@ -6,12 +6,16 @@ from pydantic import ValidationError
 from kanakku.kernel.ids import new_id
 from kanakku.modules.identity.public.schemas import (
     MAX_SESSIONS_LISTED,
+    PasswordChangeRequest,
+    RecoveryCodesView,
     RevokeAllRequest,
     SessionList,
     SessionListItem,
     SessionView,
     SignInRequest,
     StepUpRequest,
+    TotpConfirmRequest,
+    TotpEnrolmentView,
 )
 
 PASSWORD = "correct horse battery"
@@ -223,3 +227,64 @@ def test_a_session_list_holds_at_most_one_hundred_items():
     with pytest.raises(ValidationError) as caught:
         SessionList.model_validate({"items": [list_item() for _ in range(101)]})
     assert error_types(caught.value) == {"too_long"}
+
+
+# --- Credential changes (Task 20) -----------------------------------------------------
+
+
+def test_password_change_takes_only_the_new_password():
+    request = PasswordChangeRequest.model_validate({"new_password": PASSWORD})
+    assert request.new_password == PASSWORD
+    for extra in ("password", "owner_id"):
+        with pytest.raises(ValidationError) as caught:
+            PasswordChangeRequest.model_validate({"new_password": PASSWORD, extra: "x"})
+        assert error_types(caught.value) == {"extra_forbidden"}
+    with pytest.raises(ValidationError) as caught:
+        PasswordChangeRequest.model_validate({})
+    assert error_types(caught.value) == {"missing"}
+
+
+def test_password_change_has_the_coarse_cap_of_sign_in():
+    # The 12 to 1,024 rule after NFKC is the command's (`validate_new_password`); the
+    # schema only bounds the work a request can cause.
+    PasswordChangeRequest(new_password="x" * 4096)
+    with pytest.raises(ValidationError) as caught:
+        PasswordChangeRequest(new_password="x" * 4097)
+    assert error_types(caught.value) == {"string_too_long"}
+
+
+def test_password_change_repr_hides_the_password():
+    assert PASSWORD not in repr(PasswordChangeRequest(new_password=PASSWORD))
+
+
+@pytest.mark.parametrize("code", ["12345", "1234567", "12345a", "\u0661" * 6])
+def test_totp_confirm_code_is_six_ascii_digits(code):
+    assert TotpConfirmRequest(totp_code="012345").totp_code == "012345"
+    with pytest.raises(ValidationError):
+        TotpConfirmRequest(totp_code=code)
+
+
+def test_totp_confirm_takes_no_other_field_and_hides_the_code():
+    with pytest.raises(ValidationError) as caught:
+        TotpConfirmRequest.model_validate({"totp_code": "012345", "secret": "x"})
+    assert error_types(caught.value) == {"extra_forbidden"}
+    assert "012345" not in repr(TotpConfirmRequest(totp_code="012345"))
+
+
+def test_the_views_hide_their_secrets_from_repr():
+    codes = RecoveryCodesView(codes=[CODE])
+    assert codes.codes == [CODE]
+    assert CODE not in repr(codes)
+    enrolment = TotpEnrolmentView(
+        enrolment_id=new_id(),
+        secret="SECRETBASE",
+        provisioning_uri="otpauth://totp/x?secret=SECRETBASE",
+        expires_at=datetime(2026, 12, 10, 10, 10, tzinfo=UTC),
+    )
+    assert "SECRETBASE" not in repr(enrolment)
+    assert set(TotpEnrolmentView.model_fields) == {
+        "enrolment_id",
+        "secret",
+        "provisioning_uri",
+        "expires_at",
+    }

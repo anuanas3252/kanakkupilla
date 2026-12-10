@@ -44,6 +44,7 @@ from tests.integration.api_clients import (
     open_api_client,
     totp_code,
 )
+from tests.integration.harness import give_up_on_locks
 
 CSRF_KEY = derive_key(TEST_APP_KEY, b"csrf")
 FINGERPRINT_KEY = derive_key(TEST_APP_KEY, b"login-fingerprint")
@@ -464,6 +465,58 @@ def test_a_replay_that_only_the_database_sees_is_the_same_failure(
     assert problem(again) == SIGN_IN_FAILED
     assert_failure_recorded(migrator_engine, again, owner, "bad_code")
     assert len(rows(migrator_engine, SESSIONS)) == 1
+
+
+# --- The credential version -----------------------------------------------------------
+
+
+def test_sign_in_passes_the_credential_version_it_checked(
+    api_client, owner, clock, migrator_engine, monkeypatch
+):
+    # An owner whose credentials changed several times: the session opens only if
+    # sign-in hands identity.open_session the version it read with the credentials.
+    with migrator_engine.begin() as conn:
+        conn.execute(text("UPDATE identity.owners SET version = 5"))
+    openings: list[Any] = []
+    real_open = repository.open_session
+
+    def spy(unit, opening):
+        openings.append(opening)
+        return real_open(unit, opening)
+
+    monkeypatch.setattr(repository, "open_session", spy)
+    response = sign_in(api_client, owner, clock)
+    assert response.status_code == 200, response.text
+    assert [opening.expected_version for opening in openings] == [5]
+
+
+@pytest.mark.parametrize("factor", ["totp", "recovery_code"])
+def test_a_credential_change_during_sign_in_is_the_same_failure(
+    api_client, owner, clock, migrator_engine, monkeypatch, *, factor
+):
+    # The sign-in checked the credentials, then a credential change committed before
+    # it opened its session. Only identity.open_session's version check (KP003) sees
+    # that: the step is fresh and the code unused, so no other check refuses it.
+    real_open = repository.open_session
+
+    def change_then_open(unit, opening):
+        with migrator_engine.begin() as conn:
+            give_up_on_locks(conn)
+            conn.execute(text("UPDATE identity.owners SET version = version + 1"))
+        return real_open(unit, opening)
+
+    monkeypatch.setattr(repository, "open_session", change_then_open)
+    fields = (
+        {"recovery_code": owner.recovery_codes[0]} if factor == "recovery_code" else {}
+    )
+    response = sign_in(api_client, owner, clock, **fields)
+    assert response.status_code == 401
+    assert problem(response) == SIGN_IN_FAILED
+    assert_failure_recorded(migrator_engine, response, owner, "bad_code")
+    # The refusal rolled back whole: no session, no used step, no burnt code.
+    assert rows(migrator_engine, SESSIONS) == []
+    assert rows(migrator_engine, TOTP_LAST_STEP) == [(0,)]
+    assert all(row.used_at is None for row in rows(migrator_engine, RECOVERY_CODES))
 
 
 # --- Recovery codes -------------------------------------------------------------------
