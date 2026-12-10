@@ -32,6 +32,7 @@ CI_STEPS = [
     "scan",
     "build",
     "check-design-bundle",
+    "check-style-injection",
     "test-e2e",
     "at_report",
 ]
@@ -108,6 +109,12 @@ def test_ci_checks_the_design_bundle_right_after_the_image_build():
     steps = [_step(line) for line in _recipe("ci")]
 
     assert steps[steps.index("build") + 1] == "check-design-bundle"
+
+
+def test_ci_checks_style_injection_right_after_the_design_bundle():
+    steps = [_step(line) for line in _recipe("ci")]
+
+    assert steps[steps.index("check-design-bundle") + 1] == "check-style-injection"
 
 
 def test_ci_writes_the_acceptance_report_last():

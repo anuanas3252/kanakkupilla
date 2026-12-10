@@ -28,7 +28,13 @@ JOB_GATES = {
     ],
     "integration": ["test-int"],
     "security": ["scan"],
-    "e2e": ["build", "check-design-bundle", "test-e2e", "at_report"],
+    "e2e": [
+        "build",
+        "check-design-bundle",
+        "check-style-injection",
+        "test-e2e",
+        "at_report",
+    ],
 }
 # Gates that run the web app or its tools, so they need the web dependencies.
 WEB_GATES = {
@@ -39,6 +45,7 @@ WEB_GATES = {
     "scan",
     "build",
     "check-design-bundle",
+    "check-style-injection",
     "test-e2e",
 }
 
@@ -135,6 +142,7 @@ def test_every_gate_of_make_ci_is_in_a_job_in_the_same_order():
         "scan",
         "build",
         "check-design-bundle",
+        "check-style-injection",
         "test-e2e",
         "at_report",
     ]

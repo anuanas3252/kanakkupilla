@@ -210,6 +210,7 @@ ci: ## Run every CI gate in order (needs Docker, gitleaks, trivy, and a browser 
 	$(MAKE) --no-print-directory scan
 	$(MAKE) --no-print-directory build
 	$(MAKE) --no-print-directory check-design-bundle
+	$(MAKE) --no-print-directory check-style-injection
 	$(MAKE) --no-print-directory test-e2e
 	$(UV_RUN) python $(INFRA_SCRIPTS)/at_report.py
 
@@ -258,3 +259,15 @@ check-design-bundle: ## Build the web app for production and fail if the design 
 			echo "check-design-bundle: grep failed with status $$rc" >&2; exit 1; \
 		fi; \
 		echo "check-design-bundle: $(DESIGN_GUIDE_MARKER) is not in $(WEB_DIST)"
+
+# SR-24, ADR 0001: the CSP has no `style-src` and no nonce, so the browser blocks every <style>
+# element that a script adds. sonner and react-style-singleton (Radix modals) add one by default,
+# and pnpm patches stop them. This check builds the bundle and fails if it can still add one. The
+# script holds the forbidden forms and the explicit allowlist of reported injectors. It fails
+# closed in the same way as check-design-bundle: a failed build stops the recipe, and the script
+# exits 2 (not 0) when dist has no index.html or no script, and 1 when it finds a forbidden form.
+# `abspath` is needed because `uv run --directory backend` changes the working directory.
+.PHONY: check-style-injection
+check-style-injection: ## Build the web app for production and fail if it can add a <style> element at runtime (SR-24)
+	$(PNPM_WEB) build
+	$(UV_RUN) python $(INFRA_SCRIPTS)/check_style_injection.py "$(abspath $(WEB_DIST))"
