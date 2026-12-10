@@ -191,6 +191,54 @@ maintenance-on: ## Turn maintenance mode on, so unsafe requests get 503 (optiona
 maintenance-off: ## Turn maintenance mode off
 	$(KANAKKU_CLI) maintenance off
 
+# --- Compose stacks (ARCHITECTURE 14.2) ---
+# Production is project kanakku-prod with infra/compose/env/prod.env. Development is
+# kanakku-dev with dev.env and compose.dev.yaml on top: its own volumes, secrets and host
+# name. Both publish 127.0.0.1:80 and :443, so run one at a time. First create the secrets
+# (make setup-secrets ENV=prod or ENV=dev) and copy the env file from its .example.
+#
+# Before a stack starts, check_secret_access.py checks that every service can read its secret
+# files the way a native Docker Engine decides it (mode, owner, group). Docker Desktop shows
+# every mounted file as owned by the reader, so a wrong mode or KANAKKU_SECRETS_GID would
+# only fail on a native engine (CI, a Linux server).
+#
+# The stacks run the images that `make build` tagged IMAGE_TAG (default dev).
+export KANAKKU_IMAGE_TAG = $(IMAGE_TAG)
+DEV_COMPOSE := docker compose -p kanakku-dev --env-file infra/compose/env/dev.env -f infra/compose/compose.yaml -f infra/compose/compose.dev.yaml
+
+.PHONY: up dev down migrate
+up: ## Start the production stack (kanakku-prod): migrate, then api and caddy; wait until healthy
+	$(PROD_COMPOSE) config --format json | python3 infra/scripts/check_secret_access.py
+	$(PROD_COMPOSE) up -d --wait
+
+dev: ## Start the development stack (kanakku-dev): Vite and API reload behind Caddy; wait until healthy
+	$(DEV_COMPOSE) config --format json | python3 infra/scripts/check_secret_access.py
+	$(DEV_COMPOSE) up -d --wait
+
+# Production stops with the flags that started it. A host without prod.env never ran it
+# (make up needs the file), so that line is skipped there. Development stops by its project
+# name, so dev.env need not exist. Neither line removes a volume: the data stays.
+down: ## Stop the production and development stacks (the data volumes stay)
+	if [ -f infra/compose/env/prod.env ]; then $(PROD_COMPOSE) down; fi
+	docker compose -p kanakku-dev down
+
+migrate: ## Run the database migrations of the production stack once (as kanakku_migrator)
+	$(PROD_COMPOSE) run --rm migrate
+
+# SR-30, CMP-03: the resolved production and development configs must pass the container
+# policy (check_compose_policy.py). The real env files are ignored by Git, so this reads the
+# .example files. Compose reads an env file only to fill in variables, and resolves the paths
+# in it against the directory of compose.yaml, so the examples give the same config as a copy.
+# `config` only renders the files: it needs the Docker CLI with Compose, not a running daemon.
+.PHONY: lint-infra
+lint-infra: ## Check the production and development Compose configs against the container policy
+	docker compose -p kanakku-prod --env-file infra/compose/env/prod.env.example \
+		-f infra/compose/compose.yaml config --format json \
+		| python3 infra/scripts/check_compose_policy.py
+	docker compose -p kanakku-dev --env-file infra/compose/env/dev.env.example \
+		-f infra/compose/compose.yaml -f infra/compose/compose.dev.yaml config --format json \
+		| python3 infra/scripts/check_compose_policy.py
+
 # --- CI gate and acceptance tests (TEST 4.3 and 7, ARCHITECTURE 15) ---
 # `make ci` runs the same gates as the CI workflow, in the order of ARCHITECTURE 15. It stops at
 # the first failure. test-int, scan, build and test-e2e need Docker. scan needs gitleaks and

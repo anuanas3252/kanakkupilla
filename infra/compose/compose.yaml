@@ -1,0 +1,204 @@
+# The Kanakkupilla stack (ARCHITECTURE 4.2 and 14.2): PostgreSQL, the one-off migrate job,
+# the API, and Caddy with the web bundle. Use the Makefile, which names the project and the
+# env file on every command, so nothing touches another Compose project:
+#   make up        production: project kanakku-prod, env file infra/compose/env/prod.env
+#   make dev       development: project kanakku-dev, dev.env, and compose.dev.yaml on top
+#   make down      stop both (the data volumes stay)
+#   make migrate   run the migrations once
+# The env file sets every ${KANAKKU_*} below; see env/prod.env.example. `make lint-infra`
+# checks the resolved config against infra/scripts/check_compose_policy.py (SR-30).
+#
+# Networks: only caddy joins edge, the one network that is not internal, and only caddy
+# publishes ports, on KANAKKU_BIND_ADDRESS. caddy reaches api on app, and api and migrate
+# reach postgres on data.
+#
+# Secrets: Compose mounts each file of KANAKKU_SECRETS_DIR into /run/secrets with its host
+# owner and mode (it ignores uid, gid and mode for file secrets). setup_secrets.py makes them
+# mode 0640, so api and migrate read them through the group of the files
+# (KANAKKU_SECRETS_GID), and postgres copies them as root before it drops privileges
+# (infra/postgres/entrypoint.sh). Docker Desktop hides a wrong mode or group, a native
+# Docker Engine does not, so `make up` checks this first (check_secret_access.py).
+name: kanakku-prod
+
+# The settings that api and migrate share (platform/config.py reads them).
+x-app-environment: &app-environment
+  KANAKKU_ENVIRONMENT: ${KANAKKU_ENVIRONMENT:?set it in the env file}
+  KANAKKU_PUBLIC_ORIGIN: ${KANAKKU_PUBLIC_ORIGIN:?set it in the env file}
+  KANAKKU_DB_HOST: postgres
+  KANAKKU_SESSION_IDLE_MINUTES: ${KANAKKU_SESSION_IDLE_MINUTES:?set it in the env file}
+  KANAKKU_SESSION_ABSOLUTE_HOURS: ${KANAKKU_SESSION_ABSOLUTE_HOURS:?set it in the env file}
+
+services:
+  postgres:
+    # PostgreSQL 18.7 with pgvector, the same digest as compose.test.yaml.
+    image: pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+    # Copies the secrets into the tmpfs /run/kanakku-secrets for the postgres user, then
+    # runs the image entrypoint. A set entrypoint clears the image command, so the command
+    # names postgres again.
+    entrypoint: ["/usr/local/bin/kanakku-postgres-entrypoint"]
+    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "max_connections=100"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/kanakku-secrets/pg_superuser_password
+    secrets:
+      - pg_superuser_password
+      - pg_kanakku_migrator_password
+      - pg_kanakku_api_password
+      - pg_kanakku_ai_password
+      - pg_kanakku_indexer_password
+      - pg_kanakku_worker_password
+      - pg_kanakku_dispatcher_password
+      - pg_kanakku_backup_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ../postgres/init:/docker-entrypoint-initdb.d:ro
+      - ../postgres/entrypoint.sh:/usr/local/bin/kanakku-postgres-entrypoint:ro
+    tmpfs:
+      - /run/kanakku-secrets:size=1m
+    networks: [data]
+    healthcheck:
+      # TCP, not the socket: during init the temporary server listens on the socket only,
+      # so the check passes only once the init scripts have finished.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--port=5432", "--username=postgres", "--dbname=kanakku"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+      start_interval: 1s
+    # The image entrypoint starts as root to prepare the data directory and copy the
+    # secrets, then drops to the postgres user (ALLOWED_CAPS in check_compose_policy.py).
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    restart: unless-stopped
+
+  # Brings the schema to the head revision, then exits. `make up` starts api only after it
+  # succeeds. The admin CLI runs in a one-off container of this service, with its command
+  # replaced (`make create-owner`), because only kanakku_migrator may create the owner.
+  migrate:
+    image: kanakku/api:${KANAKKU_IMAGE_TAG:-dev}
+    command: ["alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
+    user: "10001:10001"
+    group_add: ["${KANAKKU_SECRETS_GID:?set it in the env file}"]
+    environment:
+      <<: *app-environment
+      KANAKKU_DB_USER: kanakku_migrator
+    secrets:
+      - source: pg_kanakku_migrator_password
+        target: kanakku_db_password
+      - source: app_encryption_key
+        target: kanakku_app_encryption_key
+    networks: [data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    restart: "no"
+
+  api:
+    image: kanakku/api:${KANAKKU_IMAGE_TAG:-dev}
+    user: "10001:10001"
+    group_add: ["${KANAKKU_SECRETS_GID:?set it in the env file}"]
+    environment:
+      <<: *app-environment
+      KANAKKU_DB_USER: kanakku_api
+    secrets:
+      - source: pg_kanakku_api_password
+        target: kanakku_db_password
+      - source: app_encryption_key
+        target: kanakku_app_encryption_key
+    networks: [app, data]
+    healthcheck:
+      # Ready means the database answers and is at the migration head. The image has no
+      # curl, so Python's urllib asks; it raises (exit 1) on any status other than 2xx.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    restart: unless-stopped
+
+  caddy:
+    image: kanakku/caddy-web:${KANAKKU_IMAGE_TAG:-dev}
+    user: "10002:10002"
+    environment:
+      KANAKKU_HOSTNAME: ${KANAKKU_HOSTNAME:?set it in the env file}
+      KANAKKU_TLS_MODE: ${KANAKKU_TLS_MODE:?set it in the env file}
+    # Caddy listens on 8443 and 8080 as a non-root user without capabilities.
+    ports:
+      - "${KANAKKU_BIND_ADDRESS:?set it in the env file}:443:8443"
+      - "${KANAKKU_BIND_ADDRESS:?set it in the env file}:80:8080"
+    volumes:
+      # Certificates and the local CA live in /data. The image declares no volume, so these
+      # named volumes keep them across restarts; a new volume copies the image's ownership.
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge, app]
+    healthcheck:
+      # Caddy answers /healthz itself. --resolve sends the request to this container with
+      # the site name as SNI and Host, which `tls internal` and the site block need.
+      # --insecure because the check runs on the container's own loopback, so no one can
+      # sit in between, and the certificate depends on KANAKKU_TLS_MODE. curl comes with
+      # the caddy:2 base image.
+      test: ["CMD-SHELL", "curl --fail --silent --show-error --output /dev/null --insecure --resolve \"$${KANAKKU_HOSTNAME}:8443:127.0.0.1\" \"https://$${KANAKKU_HOSTNAME}:8443/healthz\""]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  edge: {}
+  app:
+    internal: true
+  data:
+    internal: true
+
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  caddy_config: {}
+
+secrets:
+  pg_superuser_password:
+    file: ${KANAKKU_SECRETS_DIR:?set it in the env file}/pg_superuser_password
+  pg_kanakku_migrator_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_migrator_password
+  pg_kanakku_api_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_api_password
+  pg_kanakku_ai_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_ai_password
+  pg_kanakku_indexer_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_indexer_password
+  pg_kanakku_worker_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_worker_password
+  pg_kanakku_dispatcher_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_dispatcher_password
+  pg_kanakku_backup_password:
+    file: ${KANAKKU_SECRETS_DIR}/pg_kanakku_backup_password
+  app_encryption_key:
+    file: ${KANAKKU_SECRETS_DIR}/app_encryption_key

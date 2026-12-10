@@ -1,0 +1,64 @@
+# Development overrides (ARCHITECTURE 14.2). `make dev` runs them on top of compose.yaml as
+# Compose project kanakku-dev, with infra/compose/env/dev.env: its own host name, volumes and
+# secrets (infra/secrets/dev), and synthetic data only.
+#   - caddy serves Caddyfile.dev, which proxies the web app to the Vite dev server.
+#   - api and migrate run the mounted backend source; api reloads when it changes.
+#   - web-dev runs Vite on the mounted repository, with hot reload through Caddy.
+# Nothing here publishes a port: caddy still publishes only on KANAKKU_BIND_ADDRESS.
+name: kanakku-dev
+
+services:
+  migrate:
+    volumes:
+      - ../../backend/src:/app/src:ro
+      - ../../backend/alembic:/app/alembic:ro
+
+  api:
+    command: ["uvicorn", "--factory", "kanakku.entrypoints.api:build_app", "--host", "0.0.0.0", "--port", "8000", "--log-config", "/app/uvicorn-log.json", "--reload", "--reload-dir", "/app/src"]
+    volumes:
+      # The image has the project as an editable install of /app/src, so the mounted source
+      # replaces it. The migrations come along, so readiness compares the same head.
+      - ../../backend/src:/app/src:ro
+      - ../../backend/alembic:/app/alembic:ro
+
+  caddy:
+    volumes:
+      - ../caddy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    depends_on:
+      web-dev:
+        condition: service_started
+
+  web-dev:
+    # The Node release of .node-version and of the caddy-web build stage, by the same digest.
+    image: node:24.15.0-slim@sha256:4e6b70dd6cbfc88c8157ba19aa3d9f9cce6ba4703576d55459e45efcbc9c5f5d
+    # The node user of the image. Vite writes its cache into apps/web/node_modules, so on a
+    # native Docker Engine this uid must own the repository, as the first user of a Linux
+    # host does.
+    user: "1000:1000"
+    working_dir: /repo
+    # The app network is internal, so corepack cannot download pnpm: it runs the release
+    # that package.json names from the host's corepack cache, mounted read-only below.
+    command: ["corepack", "pnpm", "--filter", "web", "dev", "--host"]
+    environment:
+      COREPACK_HOME: /corepack
+      COREPACK_ENABLE_NETWORK: "0"
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # The host installs the dependencies (pnpm install --frozen-lockfile). Without this,
+      # pnpm tries an install before the script, which fails offline and prints a warning.
+      pnpm_config_verify_deps_before_run: "false"
+      # pnpm and Vite keep their state under HOME, which is the tmpfs below.
+      HOME: /tmp
+    volumes:
+      - ../..:/repo
+      - ${COREPACK_HOME:-${HOME}/.cache/node/corepack}:/corepack:ro
+    tmpfs:
+      - /tmp
+      # Hide every environment's secrets and env files from the dev server and the
+      # packages it runs.
+      - /repo/infra/secrets
+      - /repo/infra/compose/env
+    networks: [app]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped

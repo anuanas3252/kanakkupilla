@@ -45,6 +45,13 @@
 		-Via
 	}
 
+	# The health check of the caddy service (infra/compose/compose.yaml) calls this.
+	# Caddy answers it itself: it shows that Caddy serves TLS for the site, not that
+	# the API is up. The api service has its own check, and caddy starts after it.
+	handle /healthz {
+		respond "ok" 200
+	}
+
 	handle /api/* {
 		# The API takes its correlation ID from this header. header_up replaces any value the
 		# client sent, so a client cannot choose the ID.

@@ -121,6 +121,30 @@ def test_ci_writes_the_acceptance_report_last():
     assert "at_report.py" in _recipe("ci")[-1]
 
 
+# --- make up, make dev, make lint-infra (ruling T30) ---
+
+
+@pytest.mark.parametrize(
+    ("target", "compose"), [("up", "$(PROD_COMPOSE)"), ("dev", "$(DEV_COMPOSE)")]
+)
+def test_stack_targets_check_secret_access_before_they_start(target, compose):
+    """Docker Desktop hides unreadable secrets, so the check must run first."""
+    check = "python3 infra/scripts/check_secret_access.py"
+    assert _recipe(target) == [
+        f"{compose} config --format json | {check}",
+        f"{compose} up -d --wait",
+    ]
+
+
+def test_lint_infra_checks_both_stacks_from_the_example_env_files():
+    recipe = " ".join(_recipe("lint-infra"))
+
+    assert recipe.count("| python3 infra/scripts/check_compose_policy.py") == 2
+    assert "--env-file infra/compose/env/prod.env.example" in recipe
+    assert "--env-file infra/compose/env/dev.env.example" in recipe
+    assert "-f infra/compose/compose.dev.yaml config --format json" in recipe
+
+
 # --- make test-property, test-ai, test-recovery, test-perf ---
 
 
