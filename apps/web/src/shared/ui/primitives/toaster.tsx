@@ -1,5 +1,9 @@
 import type { CSSProperties } from "react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
+// sonner's own rules, as a normal stylesheet. By default sonner adds them at runtime in a <style>
+// element, which the CSP blocks (SR-24: no 'unsafe-inline', no nonce). A pnpm patch removes that
+// injection, so this import is what styles the toasts. See documents/adr/0001-sonner-runtime-style-injection.md.
+import "sonner/dist/styles.css";
 import { Icon, STATUS_ICONS } from "../icons";
 
 // Features raise toasts through this re-export, because only shared/ui imports sonner (DS-19).

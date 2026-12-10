@@ -1,0 +1,204 @@
+diff --git a/dist/es2015/singleton.js b/dist/es2015/singleton.js
+index 9e174ae3385537ba7c89374f87bd98772c0df7d6675da0c69c12eedd7b6bf54b..82a25944001dc3cacaf63488ff13242d78fa1732523b1ccbbf0bace96b10bf12 100644
+--- a/dist/es2015/singleton.js
++++ b/dist/es2015/singleton.js
+@@ -1,28 +1,16 @@
+-import { getNonce } from 'get-nonce';
+-function makeStyleTag() {
+-    if (!document)
+-        return null;
+-    var tag = document.createElement('style');
+-    tag.type = 'text/css';
+-    var nonce = getNonce();
+-    if (nonce) {
+-        tag.setAttribute('nonce', nonce);
+-    }
+-    return tag;
+-}
+-function injectStyles(tag, css) {
+-    // @ts-ignore
+-    if (tag.styleSheet) {
+-        // @ts-ignore
+-        tag.styleSheet.cssText = css;
+-    }
+-    else {
+-        tag.appendChild(document.createTextNode(css));
+-    }
++// Patched for Kanakkupilla (documents/adr/0001-sonner-runtime-style-injection.md). The original
++// adds a <style> element, which a Content-Security-Policy without 'unsafe-inline' or a nonce blocks.
++// A constructable stylesheet in document.adoptedStyleSheets is not blocked. A browser without
++// constructable stylesheets gets no styles, and never a <style> element.
++function canAdopt() {
++    return typeof document !== 'undefined' && typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document;
+ }
+-function insertStyleTag(tag) {
+-    var head = document.head || document.getElementsByTagName('head')[0];
+-    head.appendChild(tag);
++function makeSheet(css) {
++    if (!canAdopt())
++        return null;
++    var sheet = new CSSStyleSheet();
++    sheet.replaceSync(css);
++    return sheet;
+ }
+ export var stylesheetSingleton = function () {
+     var counter = 0;
+@@ -30,9 +18,8 @@ export var stylesheetSingleton = function () {
+     return {
+         add: function (style) {
+             if (counter == 0) {
+-                if ((stylesheet = makeStyleTag())) {
+-                    injectStyles(stylesheet, style);
+-                    insertStyleTag(stylesheet);
++                if ((stylesheet = makeSheet(style))) {
++                    document.adoptedStyleSheets = document.adoptedStyleSheets.concat(stylesheet);
+                 }
+             }
+             counter++;
+@@ -40,7 +27,8 @@ export var stylesheetSingleton = function () {
+         remove: function () {
+             counter--;
+             if (!counter && stylesheet) {
+-                stylesheet.parentNode && stylesheet.parentNode.removeChild(stylesheet);
++                var sheet = stylesheet;
++                document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (s) { return s !== sheet; });
+                 stylesheet = null;
+             }
+         },
+diff --git a/dist/es2019/singleton.js b/dist/es2019/singleton.js
+index 9d804d1497d945755a4aa7c94754ade43a154563b0fcbf52acde384ec112f6c6..4fb8c0cf4af62e5d6d9d2917a79cc1d10f269e93d9bfbc2a0d0030763cbe1d2a 100644
+--- a/dist/es2019/singleton.js
++++ b/dist/es2019/singleton.js
+@@ -1,28 +1,16 @@
+-import { getNonce } from 'get-nonce';
+-function makeStyleTag() {
+-    if (!document)
+-        return null;
+-    const tag = document.createElement('style');
+-    tag.type = 'text/css';
+-    const nonce = getNonce();
+-    if (nonce) {
+-        tag.setAttribute('nonce', nonce);
+-    }
+-    return tag;
+-}
+-function injectStyles(tag, css) {
+-    // @ts-ignore
+-    if (tag.styleSheet) {
+-        // @ts-ignore
+-        tag.styleSheet.cssText = css;
+-    }
+-    else {
+-        tag.appendChild(document.createTextNode(css));
+-    }
++// Patched for Kanakkupilla (documents/adr/0001-sonner-runtime-style-injection.md). The original
++// adds a <style> element, which a Content-Security-Policy without 'unsafe-inline' or a nonce blocks.
++// A constructable stylesheet in document.adoptedStyleSheets is not blocked. A browser without
++// constructable stylesheets gets no styles, and never a <style> element.
++function canAdopt() {
++    return typeof document !== 'undefined' && typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document;
+ }
+-function insertStyleTag(tag) {
+-    const head = document.head || document.getElementsByTagName('head')[0];
+-    head.appendChild(tag);
++function makeSheet(css) {
++    if (!canAdopt())
++        return null;
++    const sheet = new CSSStyleSheet();
++    sheet.replaceSync(css);
++    return sheet;
+ }
+ export const stylesheetSingleton = () => {
+     let counter = 0;
+@@ -30,9 +18,8 @@ export const stylesheetSingleton = () => {
+     return {
+         add: (style) => {
+             if (counter == 0) {
+-                if ((stylesheet = makeStyleTag())) {
+-                    injectStyles(stylesheet, style);
+-                    insertStyleTag(stylesheet);
++                if ((stylesheet = makeSheet(style))) {
++                    document.adoptedStyleSheets = document.adoptedStyleSheets.concat(stylesheet);
+                 }
+             }
+             counter++;
+@@ -40,7 +27,8 @@ export const stylesheetSingleton = () => {
+         remove: () => {
+             counter--;
+             if (!counter && stylesheet) {
+-                stylesheet.parentNode && stylesheet.parentNode.removeChild(stylesheet);
++                const sheet = stylesheet;
++                document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+                 stylesheet = null;
+             }
+         },
+diff --git a/dist/es5/singleton.js b/dist/es5/singleton.js
+index cca97085e542d081e525d94791f283c114d873aa040ef6fc63b3661dd3f49220..beb11e7da8180aa72d74142d27bb80524df27898b1680deb2021f466e681c24c 100644
+--- a/dist/es5/singleton.js
++++ b/dist/es5/singleton.js
+@@ -1,31 +1,19 @@
+ "use strict";
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.stylesheetSingleton = void 0;
+-var get_nonce_1 = require("get-nonce");
+-function makeStyleTag() {
+-    if (!document)
+-        return null;
+-    var tag = document.createElement('style');
+-    tag.type = 'text/css';
+-    var nonce = (0, get_nonce_1.getNonce)();
+-    if (nonce) {
+-        tag.setAttribute('nonce', nonce);
+-    }
+-    return tag;
+-}
+-function injectStyles(tag, css) {
+-    // @ts-ignore
+-    if (tag.styleSheet) {
+-        // @ts-ignore
+-        tag.styleSheet.cssText = css;
+-    }
+-    else {
+-        tag.appendChild(document.createTextNode(css));
+-    }
++// Patched for Kanakkupilla (documents/adr/0001-sonner-runtime-style-injection.md). The original
++// adds a <style> element, which a Content-Security-Policy without 'unsafe-inline' or a nonce blocks.
++// A constructable stylesheet in document.adoptedStyleSheets is not blocked. A browser without
++// constructable stylesheets gets no styles, and never a <style> element.
++function canAdopt() {
++    return typeof document !== 'undefined' && typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document;
+ }
+-function insertStyleTag(tag) {
+-    var head = document.head || document.getElementsByTagName('head')[0];
+-    head.appendChild(tag);
++function makeSheet(css) {
++    if (!canAdopt())
++        return null;
++    var sheet = new CSSStyleSheet();
++    sheet.replaceSync(css);
++    return sheet;
+ }
+ var stylesheetSingleton = function () {
+     var counter = 0;
+@@ -33,9 +21,8 @@ var stylesheetSingleton = function () {
+     return {
+         add: function (style) {
+             if (counter == 0) {
+-                if ((stylesheet = makeStyleTag())) {
+-                    injectStyles(stylesheet, style);
+-                    insertStyleTag(stylesheet);
++                if ((stylesheet = makeSheet(style))) {
++                    document.adoptedStyleSheets = document.adoptedStyleSheets.concat(stylesheet);
+                 }
+             }
+             counter++;
+@@ -43,7 +30,8 @@ var stylesheetSingleton = function () {
+         remove: function () {
+             counter--;
+             if (!counter && stylesheet) {
+-                stylesheet.parentNode && stylesheet.parentNode.removeChild(stylesheet);
++                var sheet = stylesheet;
++                document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (s) { return s !== sheet; });
+                 stylesheet = null;
+             }
+         },
