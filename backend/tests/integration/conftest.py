@@ -6,12 +6,16 @@ them by hand, start the stack with `make setup-secrets ENV=test` and
 """
 
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from typing import Protocol
 
 import pytest
 from filelock import FileLock
 from sqlalchemy import Engine
 from sqlalchemy.engine import URL
 
+from kanakku.kernel.clock import FixedClock
+from kanakku.platform.db import maintenance
 from kanakku.platform.db.engine import create_db_engine
 from kanakku.platform.db.uow import UowFactory, make_uow_factory
 from kanakku.platform.security.crypto import Sealer
@@ -111,6 +115,34 @@ def sealer() -> Sealer:
     under test opens the secret with the same sealer.
     """
     return Sealer({1: b"\x01" * 32}, 1)
+
+
+@pytest.fixture
+def clock() -> FixedClock:
+    """A clock that stands at 2026-12-10T10:00:00Z until the test advances it (Task 17).
+
+    Code under test reads the time only from the clock it is given, so a test moves
+    time with `clock.advance(...)`.
+    """
+    return FixedClock(datetime(2026, 12, 10, 10, 0, tzinfo=UTC))
+
+
+class SetMaintenance(Protocol):
+    def __call__(self, enabled: bool, reason: str | None = None) -> None: ...
+
+
+@pytest.fixture
+def set_maintenance(migrator_engine: Engine) -> SetMaintenance:
+    """Turn maintenance mode on or off as the migrator (ruling G5) and commit (Task 17).
+
+    `clean_db` turns it off again before the next test.
+    """
+
+    def set_flag(enabled: bool, reason: str | None = None) -> None:
+        with migrator_engine.begin() as conn:
+            maintenance.set_maintenance(conn, enabled=enabled, reason=reason)
+
+    return set_flag
 
 
 @pytest.fixture(autouse=True)
