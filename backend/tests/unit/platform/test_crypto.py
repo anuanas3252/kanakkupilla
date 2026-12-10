@@ -6,6 +6,8 @@ import hmac
 import os
 
 import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import SecretStr
 
 from kanakku.platform.security.crypto import (
@@ -58,6 +60,65 @@ def test_nonces_and_blobs_are_unique_across_seals():
     assert all(sealer.open(blob, aad=AAD) == b"x" for blob in blobs)
     assert len({blob[1 : 1 + NONCE_SIZE] for blob in blobs}) == len(blobs)
     assert len(set(blobs)) == len(blobs)
+
+
+def test_blob_layout_known_answer():
+    # Pins the format for every later task: version byte, 12-byte nonce, then
+    # ciphertext and tag, sealed under the subkey HKDF(ring key, "seal"). A swap of
+    # nonce and ciphertext, a different subkey, or the raw ring key all fail here.
+    plaintext = b"known-answer plaintext"
+    blob = Sealer({1: KEY_1}, 1).seal(plaintext, aad=AAD)
+    assert blob[0] == 1
+    nonce, ciphertext = blob[1 : 1 + NONCE_SIZE], blob[1 + NONCE_SIZE :]
+    assert len(ciphertext) == len(plaintext) + TAG_SIZE
+    assert (
+        AESGCM(derive_key(KEY_1, b"seal")).decrypt(nonce, ciphertext, AAD) == plaintext
+    )
+    assert ciphertext[:-TAG_SIZE] != plaintext
+
+
+def test_sealing_key_is_not_the_raw_ring_key():
+    blob = Sealer({1: KEY_1}, 1).seal(b"secret", aad=AAD)
+    nonce, ciphertext = blob[1 : 1 + NONCE_SIZE], blob[1 + NONCE_SIZE :]
+    with pytest.raises(InvalidTag):
+        AESGCM(KEY_1).decrypt(nonce, ciphertext, AAD)
+    assert derive_key(KEY_1, b"seal") != KEY_1
+    assert derive_key(KEY_1, b"seal") != derive_key(KEY_1, b"csrf")
+
+
+def test_blob_known_answer_for_a_fixed_nonce(monkeypatch):
+    # With the nonce fixed, the whole blob is deterministic and can be rebuilt here.
+    fixed_nonce = bytes(range(NONCE_SIZE))
+    monkeypatch.setattr(
+        "kanakku.platform.security.crypto.os.urandom", lambda _n: fixed_nonce
+    )
+    blob = Sealer({3: KEY_1}, 3).seal(b"abc", aad=AAD)
+    expected_ciphertext = AESGCM(derive_key(KEY_1, b"seal")).encrypt(
+        fixed_nonce, b"abc", AAD
+    )
+    assert blob == bytes([3]) + fixed_nonce + expected_ciphertext
+
+
+@pytest.mark.parametrize("aad", [b"", None])
+def test_empty_aad_is_rejected_by_seal_and_open(aad):
+    sealer = Sealer({1: KEY_1}, 1)
+    blob = sealer.seal(b"secret", aad=AAD)
+    with pytest.raises(ValueError, match="aad must not be empty"):
+        sealer.seal(b"secret", aad=aad)
+    with pytest.raises(ValueError, match="aad must not be empty"):
+        sealer.open(blob, aad=aad)
+    # The caller bug is loud even when the blob is also unusable.
+    with pytest.raises(ValueError, match="aad must not be empty"):
+        sealer.open(b"", aad=aad)
+
+
+def test_nonces_do_not_repeat_across_sealer_instances():
+    first, second = Sealer({1: KEY_1}, 1), Sealer({1: KEY_1}, 1)
+    nonces_first = {first.seal(b"x", aad=AAD)[1 : 1 + NONCE_SIZE] for _ in range(200)}
+    nonces_second = {second.seal(b"x", aad=AAD)[1 : 1 + NONCE_SIZE] for _ in range(200)}
+    assert len(nonces_first) == 200
+    assert len(nonces_second) == 200
+    assert nonces_first.isdisjoint(nonces_second)
 
 
 def test_wrong_aad_fails():
