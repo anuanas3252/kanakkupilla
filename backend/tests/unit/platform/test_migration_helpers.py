@@ -50,8 +50,12 @@ def test_policy_name_is_owner_isolation():
     assert f"CREATE POLICY {OWNER_POLICY} ON " in owner_rls_statements("ops.x")[2]
 
 
-def test_only_the_maintenance_flag_is_not_owned():
-    assert frozenset({"ops.maintenance"}) == NON_OWNED_TABLES
+def test_only_the_maintenance_flag_and_signin_log_are_not_owned():
+    # identity.signin_attempts counts failed sign-ins whatever login was typed, before
+    # any owner is known, so it has no owner column (Task 15).
+    assert (
+        frozenset({"ops.maintenance", "identity.signin_attempts"}) == NON_OWNED_TABLES
+    )
 
 
 def test_owner_rls_statements_reject_bad_identifier():

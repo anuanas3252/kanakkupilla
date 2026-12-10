@@ -27,7 +27,13 @@ OWNER_POLICY: Final = "owner_isolation"
 # no RLS. Add a table in the same change as the migration that creates it, with a line
 # below that says why.
 # - ops.maintenance: the one maintenance flag for the whole system.
-NON_OWNED_TABLES: Final[frozenset[str]] = frozenset({"ops.maintenance"})
+# - identity.signin_attempts: the sign-in log that the throttle counts. It records
+#   every attempt, whatever login was typed and before any owner is known, so it has
+#   no owner. It stores a hash of the typed login, never the text, and no runtime role
+#   has a grant on it; only the identity definer functions read and write it.
+NON_OWNED_TABLES: Final[frozenset[str]] = frozenset(
+    {"ops.maintenance", "identity.signin_attempts"}
+)
 
 type OwnerColumn = Literal["owner_id", "id"]
 

@@ -1,8 +1,9 @@
 """The database guards: forced RLS, role attributes, object ownership, definer
 functions, grants that RLS does not cover, and views (SR-02, SR-08, SR-09).
 
-Each guard has a test that runs it on the migrated schema, where it must find nothing.
-At M0 that schema has no owned table and no definer function, so each guard also has
+Each guard has a test that runs it on the migrated schema, where it must find nothing;
+that covers every owned table and definer function the migrations create (audit and
+identity so far). A clean schema cannot show that a guard fires, so each guard also has
 probe tests: they create the defect in a transaction that rolls back and show that the
 guard reports it. Probes that only a superuser can create use `admin_probe`.
 """
