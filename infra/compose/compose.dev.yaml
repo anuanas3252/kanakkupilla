@@ -62,3 +62,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
+    # The same block as x-logging in compose.yaml (policy rule 9).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
