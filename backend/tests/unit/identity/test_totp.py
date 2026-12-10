@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
+import pyotp
 import pytest
 
 from kanakku.modules.identity.domain.totp import (
@@ -149,8 +150,63 @@ def test_comparison_uses_hmac_compare_digest(monkeypatch):
     monkeypatch.setattr(hmac, "compare_digest", spy)
 
     assert match_totp_step(RFC_SECRET, "287082", now=at(59), last_used_step=None) == 1
-    assert len(calls) >= 1
-    assert all(len(a) == len(b) == 6 for a, b in calls)
+    # Steps 0, 1 and 2, each compared once with the typed code, in that order.
+    assert calls == [
+        (STEP_CODES[0], "287082"),
+        (STEP_CODES[1], "287082"),
+        (STEP_CODES[2], "287082"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("typed_step", "last_used_step", "comparisons"),
+    [
+        (0, None, 3),  # a match on the first candidate does not end the loop
+        (1, None, 3),
+        (2, None, 3),
+        (3, None, 3),  # no match: still three
+        (1, 0, 2),  # step 0 is skipped as used, so only steps 1 and 2 are compared
+        (2, 1, 1),
+        (2, 2, 0),
+    ],
+)
+def test_every_unused_candidate_is_compared_whatever_matches(
+    monkeypatch, typed_step, last_used_step, comparisons
+):
+    calls = []
+    real = hmac.compare_digest
+
+    def spy(a, b):
+        calls.append(a)
+        return real(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", spy)
+
+    match_totp_step(
+        RFC_SECRET,
+        STEP_CODES[typed_step],
+        now=at(59),
+        last_used_step=last_used_step,
+    )
+    assert len(calls) == comparisons
+
+
+def test_when_two_steps_give_the_same_code_the_later_step_wins():
+    low, high, code = 910_737, 910_738, "911617"
+    verifier = pyotp.TOTP(RFC_SECRET)
+    # The setup is real: the RFC secret gives one code for both adjacent steps.
+    assert verifier.at(low * 30) == verifier.at(high * 30) == code
+
+    in_low = at(low * 30 + 5)  # the window is low - 1, low, high
+    assert match_totp_step(RFC_SECRET, code, now=in_low, last_used_step=None) == high
+    # Recording the returned step blocks the code everywhere in the window.
+    assert match_totp_step(RFC_SECRET, code, now=in_low, last_used_step=high) is None
+    # With only the lower step used, the later one is still fresh.
+    assert match_totp_step(RFC_SECRET, code, now=in_low, last_used_step=low) == high
+
+    in_high = at(high * 30 + 5)  # the window is low, high, high + 1
+    assert match_totp_step(RFC_SECRET, code, now=in_high, last_used_step=None) == high
+    assert match_totp_step(RFC_SECRET, code, now=in_high, last_used_step=high) is None
 
 
 def test_the_time_may_carry_any_utc_offset():
@@ -190,7 +246,7 @@ def test_provisioning_uri_carries_issuer_login_and_secret():
     assert query["issuer"] == ["Kanakkupilla"]
 
 
-def test_provisioning_uri_quotes_the_login():
+def test_provisioning_uri_keeps_dots_and_hyphens_in_the_login():
     uri = provisioning_uri(RFC_SECRET, "my.login-1")
     assert urlsplit(uri).path == "/Kanakkupilla:my.login-1"
     assert RFC_SECRET in uri

@@ -45,6 +45,8 @@ def test_normalize_login_accepts(raw, expected):
         "owner@home",
         "\u00f6mer",
         "owner/../x",
+        "owner\x00",  # strip() does not remove NUL
+        "\u0130wner",  # casefold gives "i" plus U+0307, which is not in the pattern
         "\ud800ownr",  # lone surrogate, as a JSON escape can produce
     ],
 )

@@ -110,9 +110,24 @@ def test_verify_rejects_wrong_or_malformed_codes(stored, typed):
     assert verify_recovery_code(stored, typed) is False
 
 
-@pytest.mark.parametrize("bad_hash", ["", "not-a-hash", "$argon2id$v=19$garbage"])
+@pytest.mark.parametrize(
+    "bad_hash",
+    [
+        "",
+        "not-a-hash",
+        "$argon2id$v=19$garbage",
+        "\u00e9",
+        "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$\u00e9\u00e9\u00e9",
+        "\ud800",
+    ],
+)
 def test_verify_returns_false_for_an_invalid_hash(bad_hash):
     assert verify_recovery_code(bad_hash, "abcd-efgh-ijkl") is False
+
+
+def test_verify_returns_false_for_a_stored_hash_with_a_non_ascii_character(stored):
+    # argon2-cffi encodes the hash as ASCII outside the errors it documents.
+    assert verify_recovery_code(stored[:-1] + "\u00e9", "abcd-efgh-ijkl") is False
 
 
 def test_malformed_codes_never_reach_argon2(monkeypatch, stored):

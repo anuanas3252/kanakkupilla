@@ -68,10 +68,15 @@ def hash_recovery_code(code: str) -> str:
 def verify_recovery_code(stored_hash: str, code: str) -> bool:
     """Return True only when `code` is the code that `stored_hash` was made from.
 
-    A malformed code returns False before Argon2 runs. So does an invalid hash.
+    It returns False, and never raises, for a wrong code, a malformed code, or an
+    invalid hash. A malformed code is refused before Argon2 runs.
     """
     canonical = normalize_recovery_code(code)
     if _CODE_PATTERN.fullmatch(canonical) is None:
+        return False
+    # argon2-cffi encodes the hash as ASCII outside the errors it documents, so a stored
+    # value with any other character would raise UnicodeEncodeError. It is not a hash.
+    if not stored_hash.isascii():
         return False
     try:
         return _HASHER.verify(stored_hash, canonical)

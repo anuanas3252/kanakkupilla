@@ -117,6 +117,40 @@ BROKEN_CASES = [
         "kanakku.modules.identity.commands -> kanakku.modules.identity.public.commands",
         id="identity-commands-imports-public-commands",
     ),
+    # `domain/` has no I/O. The wildcard covers every module, so one case uses another.
+    pytest.param(
+        "domain-has-no-io",
+        {"modules/identity/domain/bad.py": "import sqlalchemy\n"},
+        "kanakku.modules.identity.domain.bad -> sqlalchemy",
+        id="domain-imports-sqlalchemy",
+    ),
+    pytest.param(
+        "domain-has-no-io",
+        {"modules/identity/domain/bad.py": "import fastapi\n"},
+        "kanakku.modules.identity.domain.bad -> fastapi",
+        id="domain-imports-fastapi",
+    ),
+    pytest.param(
+        "domain-has-no-io",
+        {
+            "platform/db.py": "",
+            "modules/identity/domain/bad.py": "import kanakku.platform.db\n",
+        },
+        "kanakku.modules.identity.domain.bad -> kanakku.platform.db",
+        id="domain-imports-platform-db",
+    ),
+    pytest.param(
+        "domain-has-no-io",
+        {"modules/identity/domain/bad.py": "import kanakku.entrypoints\n"},
+        "kanakku.modules.identity.domain.bad -> kanakku.entrypoints",
+        id="domain-imports-entrypoints",
+    ),
+    pytest.param(
+        "domain-has-no-io",
+        {"modules/ledger/domain/bad.py": "import sqlalchemy\n"},
+        "kanakku.modules.ledger.domain.bad -> sqlalchemy",
+        id="another-modules-domain-imports-sqlalchemy",
+    ),
 ]
 
 COMPLIANT_PROBE = {

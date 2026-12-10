@@ -119,9 +119,25 @@ def test_verify_accepts_the_right_password_and_rejects_others(stored):
     assert verify_password(stored, "") is False
 
 
-@pytest.mark.parametrize("bad_hash", ["", "not-a-hash", "$argon2id$v=19$garbage"])
+@pytest.mark.parametrize(
+    "bad_hash",
+    [
+        "",
+        "not-a-hash",
+        "$argon2id$v=19$garbage",
+        "\u00e9",
+        "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$\u00e9\u00e9\u00e9",
+        "\ud800",
+    ],
+)
 def test_verify_returns_false_for_an_invalid_hash(bad_hash):
     assert verify_password(bad_hash, "correct horse battery") is False
+
+
+def test_verify_returns_false_for_a_stored_hash_with_a_non_ascii_character(stored):
+    # argon2-cffi encodes the hash as ASCII outside the errors it documents.
+    assert verify_password(stored[:-1] + "\u00e9", "correct horse battery") is False
+    assert verify_password(DUMMY_HASH[:-1] + "\u00e9", "correct horse battery") is False
 
 
 def test_verify_returns_false_for_a_truncated_hash(stored):

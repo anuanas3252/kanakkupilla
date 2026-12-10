@@ -73,6 +73,10 @@ def verify_password(stored_hash: str, pw: str) -> bool:
     normalized = normalize_password(pw)
     if len(normalized) > MAX_PASSWORD_LENGTH or not _can_encode(normalized):
         return False
+    # argon2-cffi encodes the hash as ASCII outside the errors it documents, so a stored
+    # value with any other character would raise UnicodeEncodeError. It is not a hash.
+    if not stored_hash.isascii():
+        return False
     try:
         return _HASHER.verify(stored_hash, normalized)
     except VerificationError, InvalidHashError:

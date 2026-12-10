@@ -130,3 +130,24 @@ layers = [
     "(domain) | (repository)",
     "(models)",
 ]
+
+# ARCHITECTURE 6.2: `domain/` has no I/O. It imports no database, web, HTTP, or task-queue
+# library, and nothing from `platform` or `entrypoints` (it may import `kernel`). The
+# wildcard covers the `domain` package of every module, so a new module needs no edit.
+[[tool.importlinter.contracts]]
+id = "domain-has-no-io"
+name = "a module's domain package has no I/O (ARCHITECTURE 6.2)"
+type = "forbidden"
+source_modules = ["kanakku.modules.*.domain"]
+forbidden_modules = [
+    "kanakku.platform",
+    "kanakku.entrypoints",
+    "sqlalchemy",
+    "psycopg",
+    "fastapi",
+    "starlette",
+    "httpx",
+    "requests",
+    "alembic",
+    "celery",
+]
