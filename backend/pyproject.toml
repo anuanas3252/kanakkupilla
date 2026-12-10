@@ -1,0 +1,118 @@
+[project]
+name = "kanakku"
+version = "0.1.0"
+description = "Kanakkupilla backend: API, AI service, workers, and CLI."
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "psycopg[binary]>=3.3.10",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "sqlalchemy>=2.1.10",
+]
+
+# One extra per process image (ARCHITECTURE 5). An image installs only its own extra.
+[project.optional-dependencies]
+api = [
+    "argon2-cffi>=25.1.0",
+    "cryptography>=51.0.1",
+    "fastapi>=0.166.0",
+    "pyotp>=2.12.4",
+    "uvicorn[standard]>=0.56.0",
+]
+ai = []
+worker = []
+documents = []
+backup = []
+
+[project.scripts]
+kanakku-cli = "kanakku.entrypoints.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13"]
+build-backend = "uv_build"
+
+# The dev group includes the project itself with every extra, so a plain `uv run` sees all
+# of them (ruling G2). Add each new extra to that entry; tests/tooling/test_toolchain.py checks it.
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "filelock>=4.4.2",
+    "grimp>=3.20",
+    "httpx>=0.29.0",
+    "import-linter>=2.17",
+    "kanakku[ai,api,backup,documents,worker]",
+    "mypy>=2.4.1",
+    "pip-audit>=2.10.1",
+    "pip-licenses>=6.0.1",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
+    "ruff>=0.17.6",
+    "schemathesis>=4.35.3",
+]
+
+[tool.uv.sources]
+kanakku = { workspace = true }
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "BLE", "PL"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, use fixed fake secrets, magic numbers, naive literal datetimes, and many fixtures.
+"tests/**/*.py" = ["S101", "S105", "S106", "PLR2004", "DTZ001", "PLR0913"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Test functions may omit annotations. Their bodies are still checked (strict sets check_untyped_defs).
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers -ra"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+# ARCHITECTURE 6.3 boundaries. tests/architecture/test_contracts.py proves each contract fires.
+# The identity layers contract (rule 4) arrives with the identity module in Task 14:
+# import-linter rejects a missing container even when every layer is optional.
+[tool.importlinter]
+root_package = "kanakku"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+id = "kernel-is-pure"
+name = "kernel imports no other kanakku package and no I/O library (rule 1)"
+type = "forbidden"
+source_modules = ["kanakku.kernel"]
+forbidden_modules = [
+    "kanakku.platform",
+    "kanakku.modules",
+    "kanakku.entrypoints",
+    "sqlalchemy",
+    "psycopg",
+    "fastapi",
+    "starlette",
+    "httpx",
+    "alembic",
+]
+
+[[tool.importlinter.contracts]]
+id = "platform-imports-no-module"
+name = "platform imports no business module and no entrypoint (rule 2)"
+type = "forbidden"
+source_modules = ["kanakku.platform"]
+forbidden_modules = ["kanakku.modules", "kanakku.entrypoints"]
+
+# SR-18. grimp reduces external imports to the top-level package, so `urllib.request` and
+# `http.client` cannot be named here; tests/architecture/test_outbound_http.py scans for them.
+# M3 narrows this contract to allow kanakku.platform.http.
+[[tool.importlinter.contracts]]
+id = "sr18-outbound-http"
+name = "outbound HTTP only through platform/http (SR-18)"
+type = "forbidden"
+source_modules = ["kanakku"]
+forbidden_modules = ["httpx", "requests"]
