@@ -39,7 +39,11 @@ from kanakku.modules.identity.domain.recovery import (
     hash_recovery_code,
     new_recovery_codes,
 )
-from kanakku.modules.identity.domain.totp import new_totp_secret, provisioning_uri
+from kanakku.modules.identity.domain.totp import (
+    new_totp_secret,
+    provisioning_uri,
+    totp_aad,
+)
 from kanakku.platform.audit import write_audit
 from kanakku.platform.db.maintenance import set_maintenance
 from kanakku.platform.db.uow import UnitOfWork, UowFactory
@@ -62,11 +66,6 @@ class OwnerCreated:
     totp_secret: str
     provisioning_uri: str
     recovery_codes: list[str]
-
-
-def totp_aad(owner_id: UUID) -> bytes:
-    """The AAD that binds an owner's sealed TOTP secret to that owner."""
-    return owner_id.bytes + b"/totp"
 
 
 def _owner_exists(unit: UnitOfWork) -> bool:

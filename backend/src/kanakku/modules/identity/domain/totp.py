@@ -8,6 +8,7 @@ the step this module returns and passes it back as `last_used_step`.
 import hmac
 from datetime import datetime
 from typing import Final
+from uuid import UUID
 
 import pyotp
 
@@ -22,6 +23,18 @@ _WINDOW: Final = (-1, 0, 1)
 def new_totp_secret() -> str:
     """Return a new random base32 secret of 160 bits."""
     return pyotp.random_base32(TOTP_SECRET_LENGTH)
+
+
+def totp_aad(owner_id: UUID) -> bytes:
+    """Return the AAD that binds an owner's sealed TOTP secret to that owner.
+
+    The secret is stored in `identity.owners.totp_secret_ct` as
+    `Sealer.seal(secret.encode("ascii"), aad=totp_aad(owner_id))`. The sealed plaintext
+    is the base32 secret from `new_totp_secret`, as ASCII bytes. Opening it takes the
+    same AAD and gives `.decode("ascii")` back. Create-owner seals with it, and sign-in
+    and TOTP re-enrolment open and re-seal with it, so the form lives here once.
+    """
+    return owner_id.bytes + b"/totp"
 
 
 def provisioning_uri(secret: str, login: str) -> str:

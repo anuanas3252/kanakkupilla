@@ -6,7 +6,9 @@ identity domain rules, so the stored values are the ones the API checks:
 
 - `password_hash` is `hash_password(password)` (Argon2id).
 - `totp_secret_ct` is the base32 secret, as ASCII bytes, sealed with
-  `aad = owner_id.bytes + b"/totp"`.
+  `aad = totp_aad(owner_id)`. The helper and the plaintext form belong to production
+  code (`modules/identity/domain/totp.py`); this factory imports them, so it seals the
+  way `create-owner` does.
 - Ten new recovery codes, stored as `hash_recovery_code(code)`.
 
 The plain values come back in `SeededOwner`, so a test can sign in. `clean_db` empties
@@ -26,6 +28,7 @@ from kanakku.modules.identity.domain.recovery import (
     hash_recovery_code,
     new_recovery_codes,
 )
+from kanakku.modules.identity.domain.totp import totp_aad
 from kanakku.platform.security.crypto import Sealer
 
 OWNER_PASSWORD: Final = "correct horse battery"
@@ -49,11 +52,6 @@ class SeededOwner:
     password: str
     totp_secret: str
     recovery_codes: list[str]
-
-
-def totp_aad(owner_id: UUID) -> bytes:
-    """The AAD that binds a sealed TOTP secret to its owner."""
-    return owner_id.bytes + b"/totp"
 
 
 def seed_owner(

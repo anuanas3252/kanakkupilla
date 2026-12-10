@@ -3,6 +3,7 @@ import hmac
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pyotp
 import pytest
@@ -12,6 +13,7 @@ from kanakku.modules.identity.domain.totp import (
     match_totp_step,
     new_totp_secret,
     provisioning_uri,
+    totp_aad,
 )
 
 # The RFC 6238 Appendix B secret, the ASCII string 12345678901234567890 in base32.
@@ -23,6 +25,13 @@ STEP_CODES = {0: "755224", 1: "287082", 2: "359152", 3: "969429", 4: "338314"}
 
 def at(s: float) -> datetime:
     return datetime.fromtimestamp(s, UTC)
+
+
+def test_totp_aad_binds_the_secret_to_the_owner():
+    # The stored form is part of the schema, so the bytes are pinned, not recomputed.
+    owner_id = UUID("01900000-0000-7000-8000-00000000000a")
+    assert totp_aad(owner_id) == owner_id.bytes + b"/totp"
+    assert totp_aad(owner_id) != totp_aad(UUID("01900000-0000-7000-8000-00000000000b"))
 
 
 def test_issuer_is_kanakkupilla():

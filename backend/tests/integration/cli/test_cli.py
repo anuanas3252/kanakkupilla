@@ -25,7 +25,7 @@ from kanakku.modules.identity.domain.passwords import verify_password
 from kanakku.modules.identity.domain.recovery import verify_recovery_code
 from kanakku.platform.db.maintenance import MaintenanceState, maintenance_state
 from kanakku.platform.security.crypto import DecryptionFailed, Sealer
-from tests.factories.identity import seed_owner, totp_aad
+from tests.factories.identity import seed_owner
 from tests.integration.cli.conftest import RunCli
 
 OWNERS = text("SELECT id, login, password_hash, totp_secret_ct FROM identity.owners")
@@ -118,10 +118,13 @@ def test_create_owner_json_output(run_cli, migrator_engine, sealer: Sealer):
 
     # The TOTP secret is sealed with the owner's AAD, and only the sealer opens it.
     assert created["totp_secret"].encode("ascii") not in owner.totp_secret_ct
-    opened = sealer.open(owner.totp_secret_ct, aad=totp_aad(owner.id))
+    # The AAD is spelled out, so a change to `totp_aad` cannot hide from this test.
+    expected_aad = owner.id.bytes + b"/totp"
+    other_aad = new_id().bytes + b"/totp"
+    opened = sealer.open(owner.totp_secret_ct, aad=expected_aad)
     assert opened == created["totp_secret"].encode("ascii")
     with pytest.raises(DecryptionFailed):
-        sealer.open(owner.totp_secret_ct, aad=totp_aad(new_id()))
+        sealer.open(owner.totp_secret_ct, aad=other_aad)
 
     # Ten unused hashes, none of them a plain code, each of them one printed code.
     stored = rows(migrator_engine, RECOVERY_CODES)

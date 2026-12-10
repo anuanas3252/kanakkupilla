@@ -8,24 +8,18 @@ test if it is called. The integration tests in `tests/integration/cli` cover the
 
 from datetime import UTC, datetime
 from typing import NoReturn
-from uuid import UUID
 
 import pytest
 
 from kanakku.kernel.clock import FixedClock
 from kanakku.kernel.errors import ValidationFailed
 from kanakku.modules.identity import commands
-from kanakku.modules.identity.commands import (
-    create_owner,
-    set_maintenance_admin,
-    totp_aad,
-)
+from kanakku.modules.identity.commands import create_owner, set_maintenance_admin
 from kanakku.platform.security.crypto import Sealer
 from kanakku.platform.security.principal import Principal
 
 CLOCK = FixedClock(datetime(2026, 12, 10, 10, 0, tzinfo=UTC))
 SEALER = Sealer({1: b"\x01" * 32}, 1)
-OWNER_ID = UUID("01900000-0000-7000-8000-00000000000a")
 
 
 def no_uow(principal: Principal | None) -> NoReturn:
@@ -78,7 +72,3 @@ def test_set_maintenance_admin_validates_the_reason_before_the_database(reason):
     [field_error] = error.value.errors
     assert field_error.loc == ("reason",)
     assert reason not in field_error.message
-
-
-def test_totp_aad_binds_the_secret_to_the_owner():
-    assert totp_aad(OWNER_ID) == OWNER_ID.bytes + b"/totp"
