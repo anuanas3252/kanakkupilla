@@ -28,11 +28,12 @@ INFRA_SCRIPTS := ../infra/scripts
 PNPM_WEB := pnpm --filter web
 
 .PHONY: lint typecheck boundaries test-unit
-lint: ## Lint and check formatting (ruff, ESLint) of the backend, infra/scripts and web
+lint: ## Lint and check formatting (ruff, ESLint, raw-colour check) of the backend, infra/scripts and web
 	$(UV_RUN) ruff check
 	$(UV_RUN) ruff check --ignore T201 $(INFRA_SCRIPTS)
 	$(UV_RUN) ruff format --check . $(INFRA_SCRIPTS)
 	$(PNPM_WEB) lint
+	node apps/web/scripts/check-design-tokens.mjs
 
 typecheck: ## Type-check the backend, its tests, infra/scripts and web (mypy strict, tsc strict)
 	$(UV_RUN) mypy src tests $(INFRA_SCRIPTS)
