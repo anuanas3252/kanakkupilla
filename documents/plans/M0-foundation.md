@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - **Branch.** Work on `m0-foundation`, created from `dev`.
-- **Commits.** Use a conventional prefix (`feat`, `fix`, `test`, `chore`, `build`, `ci`, `docs`). Every commit message ends with the trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Each commit that adds a dependency states why (SR-29).
+- **Commits.** Use a conventional prefix (`feat`, `fix`, `test`, `chore`, `build`, `ci`, `docs`). Every commit message ends with the trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Each commit that adds a dependency states why (SR-29).
 - **Versions.** Use the current stable release of every library. The lockfiles (`backend/uv.lock`, `pnpm-lock.yaml`) pin exact versions with hashes. Pin third-party images by digest (`image@sha256:...`).
 - **Python.** Use Python 3.14 and generate IDs with `uuid.uuid7()`. Datetimes are timezone-aware UTC. Never `print` in package code.
 - **Database.** One database, `kanakku`. Create these schemas: `identity`, `ledger`, `currency`, `imports`, `planning`, `debt`, `reporting`, `reporting_ai`, `documents`, `ai`, `notify`, `audit`, `ops`.
