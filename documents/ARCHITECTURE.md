@@ -2,10 +2,10 @@
 
 | **Item**   | **Value**                                    |
 |------------|----------------------------------------------|
-| Status     | Draft for owner approval                     |
-| Version    | 0.1                                          |
+| Status     | Approved by the owner                        |
+| Version    | 1.0                                          |
 | Date       | 10 December 2026                             |
-| Based on   | [PRD.md](PRD.md) version 0.6                 |
+| Based on   | [PRD.md](PRD.md) version 0.7                 |
 | Owner      | The user                                     |
 
 **How to use this document.** The PRD states what must be true. This document states how the system is built. IDs such as `LED-03` point to PRD requirements. IDs such as `AD-04` point to the decision log in Section 3 of this document. If this document and the PRD disagree, the PRD wins until both are updated together.
@@ -1202,7 +1202,7 @@ The order follows PRD milestones DLV-01 to DLV-08. Each milestone ends with its 
 | Session timeouts                           | M0            | Owner                       | Defaults: 30 minutes idle, 12 hours absolute.                                |
 | Python version                             | M0            | Builder                     | 3.14 (native `uuid.uuid7`), or newer once every pinned dependency supports it. |
 
-### 17.2 Required PRD changes (owner approval)
+### 17.2 PRD changes (applied in PRD version 0.7)
 
 1. **Section 2.2:** remove "Household or advisor sharing" and "Public multi-tenant service" (AD-01).
 2. **Baseline Choices, Deployment row:** state Phase 1 on a laptop and Phase 2 on a home server over a private VPN, with no public exposure (AD-03).

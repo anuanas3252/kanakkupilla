@@ -9,7 +9,7 @@ Product Requirements Document
 | **Item**        | **Definition**                                                                                                                                                                                                                                                                                            |
 |-----------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Document status | Draft for product and engineering review                                                                                                                                                                                                                                                                  |
-| Version         | 0.6                                                                                                                                                                                                                                                                                                       |
+| Version         | 0.7                                                                                                                                                                                                                                                                                                       |
 | Date            | 10 December 2026                                                                                                                                                                                                                                                                                           |
 | Product type    | Responsive web application                                                                                                                                                                                                                                                                                |
 | Confirmed stack | Web: React + TypeScript, TanStack Query, Zustand, React Hook Form, Zod; API: FastAPI + Python; AI: LangChain, LangGraph, local Langfuse, local model adapters, PaddleOCR-VL, WebRTC, SSE; Jobs: Celery, Celery Beat, Redis; Data: PostgreSQL, pgvector, hybrid retrieval, SeaweedFS; Deployment: Docker Compose; Mobile: Flutter after web R1 |
@@ -69,13 +69,14 @@ This draft marks proposed choices. It lists unknown items as open decisions. It 
 | Audience          | Product owner, design, frontend, backend, data, AI, security, QA, and operations.                                                                                                                                     |
 | Requirement terms | Must means required. Should means important. May means optional.                                                                                                                                                      |
 | Release terms     | R1 is the proposed first release. Later means a later release.                                                                                                                                                        |
-| Source basis      | User goals and working decisions recorded through version 0.6. No external market or financial data is used.                                                                                                          |
-| Approval state    | Version 0.6 records the working product, local-AI direction, selected integration services, hardware, backup, and delivery baselines. Exact local models, regions, and deferred scope remain open in Section 17.                                          |
+| Source basis      | User goals and working decisions recorded through version 0.7. No external market or financial data is used.                                                                                                          |
+| Approval state    | Version 0.7 records the working product, local-AI direction, selected integration services, hardware, backup, and delivery baselines. Exact local models, regions, and deferred scope remain open in Section 17.                                          |
 | Version 0.2       | Confirmed LangChain, Langfuse, Celery, Redis, Python workers, PostgreSQL, and pgvector. Added unit and integration test gates.                                                                                        |
 | Version 0.3       | Added draft-first AI text and voice capture, AI-guided setup, daily guidance, recurring income and bills, planned cash left, receipt capture, and Flutter mobile direction.                                           |
 | Version 0.4       | Added the FastAPI baseline, multi-currency journal model, SeaweedFS lifecycle, hybrid retrieval, LangGraph, live voice, frontend state, Docker Compose, security, recovery, and system test gates.                    |
 | Version 0.5       | Added country-neutral currency scope, hybrid AI privacy, evaluation-led model and voice selection, English-first language scope, loan methods, reference hardware, off-site backup retention, and milestone delivery. |
 | Version 0.6       | Assigned document ownership to the user. Selected local generation and embeddings, local-first voice evaluation, Frankfurter MCP for optional FX, CSV and XLSX imports, PDF/TXT/JPEG/PNG/SVG documents, PaddleOCR-VL, and browser and mobile push. |
+| Version 0.7       | Recorded single-user scope, laptop-then-home-server deployment through a private VPN, editable transaction labels, report FX basis, R1 retrieval sources, and the coordinated-backup window. See ARCHITECTURE.md. |
 
 ## Baseline Choices for This Draft
 
@@ -83,7 +84,7 @@ These baselines combine confirmed user decisions and accepted recommendations. E
 
 | **Area**                   | **Proposed baseline**                                                                                                       | **Reason**                                                                                                 |
 |----------------------------|-----------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------|
-| Users                      | One personal user in R1.                                                                                                    | Confirmed. Owner checks still protect every record and object.                                             |
+| Users                      | One personal user. Multi-user scope is dropped.                                                                                                    | Confirmed. Owner checks still protect every record and object.                                             |
 | Data capture               | Manual entry and CSV or XLSX imports in R1. Documents support PDF, TXT, JPEG, PNG, and SVG. Bank feeds come later.                                                                  | It avoids provider and country dependencies in R1.                                                         |
 | AI hosting                 | Local generation and embeddings on the selected host. Local realtime voice is preferred. External AI needs separate explicit user approval. | Private prompts, documents, embeddings, checkpoints, and traces stay local by default. No silent cloud fallback is allowed. |
 | Architecture               | FastAPI modular finance API, separate Python AI service, workers, and Docker Compose.                                       | One financial write path with isolated AI and background work.                                             |
@@ -91,7 +92,7 @@ These baselines combine confirmed user decisions and accepted recommendations. E
 | Background tasks           | Celery with Redis and a PostgreSQL outbox.                                                                                  | Redis carries work. PostgreSQL keeps durable state.                                                        |
 | Data stores                | PostgreSQL, pgvector, and SeaweedFS.                                                                                        | Relational and vector data share ACID controls. SeaweedFS stores original objects.                         |
 | Mobile                     | Flutter for iOS and Android after the React web release.                                                                    | The web app comes first. Mobile apps reuse the same API contracts.                                         |
-| Deployment                 | Docker Compose on a laptop, home server, or one cloud host.                                                                 | It matches the single-user scale. Kubernetes is not required.                                              |
+| Deployment                 | Docker Compose. Phase 1 on the owner's laptop. Phase 2 on a home server through a private VPN. No public internet exposure.                                                                 | It matches the single-user scale. Kubernetes is not required.                                              |
 | Frontend data              | TanStack Query, Zustand, React Hook Form, Zod, and URL state.                                                               | Server data and temporary UI state stay separate.                                                          |
 | Scheduled work             | Celery workers and exactly one normal Celery Beat process.                                                                  | PostgreSQL stores durable schedules, jobs, and outbox state.                                               |
 | Country and currency scope | Country-neutral product design. User-enabled standard currencies. Display currency is selected during setup.                | No fixed country or currency list blocks R1. Manual FX supports currency entry.                            |
@@ -167,10 +168,6 @@ Build one trusted system for daily financial records and decisions. Show each or
 
 - Direct bank feeds and provider webhooks.
 
-- Household or advisor sharing.
-
-- Public multi-tenant service.
-
 - Cash-flow and debt-payoff forecasts.
 
 - Provider-based anomaly detection and rate alerts.
@@ -188,6 +185,8 @@ Build one trusted system for daily financial records and decisions. Show each or
 - Unverified AI answers or autonomous AI changes to financial records.
 
 - Custom accounting for a company.
+
+- Multi-user, household, advisor, or public multi-tenant use. The product serves one owner.
 
 > *Unknown: actual delivery dates, effort, provider budget, additional support staffing, and later bank providers. R1 uses a country-neutral scope and has no fixed launch date until estimates are approved.*
 
@@ -262,7 +261,7 @@ Use milestone readiness instead of a fixed launch date. Do not reduce safety or 
 |--------|-------------------------------------------------------------------------------------------------------------|-------------|--------------------------------------------------------------------|
 | CUR-01 | Each monetary value must have a currency code.                                                              | R1          | No amount can be saved without a currency.                         |
 | CUR-02 | The system should use ISO 4217 codes for standard currencies.                                               | R1          | Currency selection uses a controlled list.                         |
-| FX-01  | The system must store original amount, original currency, display amount, rate, rate date, and rate source. | R1          | A converted transaction shows all six values.                      |
+| FX-01  | The system must store original amount, original currency, rate, rate date, and rate source. It must compute the display amount from these values. | R1          | A converted transaction shows all six values.                      |
 | FX-02  | The rate convention must be explicit and consistent.                                                        | R1          | One unit of source currency times the rate gives display currency. |
 | FX-03  | The user must be able to enter or override a rate.                                                          | R1          | The system marks the rate as manual and keeps its history.         |
 | FX-04  | The system should get automatic rates from an approved provider.                                            | R1          | Provider, retrieval time, and effective date are stored.           |
@@ -489,7 +488,6 @@ These features extend the requested scope. The R1 items below are included in th
 | Debt payoff scenarios            | Compares extra payments and time to repay.                                                                    | Later                |
 | FX rate alerts                   | Tells the user when a watched rate crosses a limit.                                                           | Later                |
 | Anomaly detection                | Flags unusual amounts or possible duplicate subscriptions for review.                                         | Later                |
-| Household sharing                | Allows controlled access for selected people.                                                                 | Later                |
 | Tax-category export              | Prepares categorized records for a tax professional. It does not file tax.                                    | Later                |
 | Today action list                | Groups due items, review work, failed jobs, and data-quality warnings.                                        | R1                   |
 | AI-guided setup and capture      | Reduces setup and entry effort through text, turn-based voice, and live voice.                                | R1                   |
@@ -604,7 +602,7 @@ R1 uses a country-neutral product model. Exact deployment and provider regions r
 |---------------|-------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------|
 | Identity      | User, credential reference, session, factor, preference                                                     | Every owned record has a user scope.                                       |
 | Accounts      | Account, account type, opening balance, reconciliation                                                      | Currency and sign are explicit.                                            |
-| Ledger        | Posting, journal line, category, tag, payee, reversal                                                       | Balanced and append-only after posting.                                    |
+| Ledger        | Posting, journal line, category, tag, payee, reversal                                                       | Balanced. Money values are append-only after posting. Category, payee, tag, and note are versioned labels.                                    |
 | Currency      | Currency, FX rate, rate source, rate override                                                               | Rate date and convention are required.                                     |
 | Transfers     | Transfer link, fee link, source and target postings                                                         | Two sides cannot diverge.                                                  |
 | Imports       | Batch, source file, raw row, mapping, error, duplicate decision                                             | Raw input is traceable.                                                    |
@@ -693,7 +691,7 @@ These are the approved R1 defaults. Backup rotation uses 7 daily, 4 weekly, and 
 | Task broker and results | Redis for Celery messages and short-lived results. It is not durable financial truth.                |
 | Background work         | Celery workers, a PostgreSQL outbox dispatcher, and exactly one normal Celery Beat process.          |
 | Real-time transport     | SSE for text AI events. WebRTC for live audio. DataChannel for control where supported.              |
-| Deployment              | Docker Compose on a laptop, home server, or one cloud host.                                          |
+| Deployment              | Docker Compose. Phase 1 on the owner's laptop. Phase 2 on a home server through a private VPN.                                          |
 | OCR                     | Local PaddleOCR-VL 0.9B family. The exact release is pinned after evaluation.                      |
 | Automatic FX            | Frankfurter MCP for optional reference rates. Manual FX remains available.                          |
 | Notifications           | In-app notification centre, browser Web Push, and mobile operating-system push.                     |
@@ -702,7 +700,7 @@ These are the approved R1 defaults. Backup rotation uses 7 daily, 4 weekly, and 
 
 ### 8.2 Proposed Architecture
 
-Use a modular finance API and a separate Python AI and worker service. Deploy the web client, FastAPI financial API, Python dispatcher, Celery workers, Redis, and Langfuse. Keep one PostgreSQL cluster for relational, outbox, and vector data. Add external object storage only if file volume or deployment needs it.
+Use a modular finance API and a separate Python AI and worker service. Deploy the web client, FastAPI financial API, Python dispatcher, Celery workers, Redis, and Langfuse. Keep one PostgreSQL cluster for relational, outbox, and vector data. Use SeaweedFS for original files and exports.
 
 | **Layer**                   | **Responsibility**                                                                               | **Engineering rule**                                                                       |
 |-----------------------------|--------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
@@ -838,11 +836,11 @@ Keep server truth, temporary UI state, and live media separate. A real-time even
 
 ### 8.9 Docker Compose Deployment
 
-Use Docker Compose for one user on a laptop, home server, or one cloud host. Do not add Kubernetes without a measured need.
+Use Docker Compose for one user. Run on the owner's laptop first. Move to a home server through a private VPN later. Do not expose the system to the public internet. Do not add Kubernetes without a measured need.
 
 | **ID** | **Requirement**                                                                                                                       | **Release** | **Acceptance check**                                                                           |
 |--------|---------------------------------------------------------------------------------------------------------------------------------------|-------------|------------------------------------------------------------------------------------------------|
-| CMP-01 | Compose must define the web client, FastAPI, AI service, dispatcher, workers, Beat, PostgreSQL, Redis, SeaweedFS, and local Langfuse. | R1          | A clean supported host starts the approved topology from documented configuration.             |
+| CMP-01 | Compose must define the edge proxy, web client, migration job, FastAPI, AI service, dispatcher, workers, Beat, backup runner, PostgreSQL, Redis, SeaweedFS, malware scanner, local inference servers, and local Langfuse. | R1          | A clean supported host starts the approved topology from documented configuration.             |
 | CMP-02 | Use persistent named volumes for PostgreSQL, SeaweedFS, Redis where configured, Langfuse, and required configuration.                 | R1          | Container recreation preserves durable data. A volume is not treated as a backup.              |
 | CMP-03 | Separate public, application, and data network access. Expose only required ports.                                                    | R1          | PostgreSQL, Redis, SeaweedFS administration, and Langfuse are not publicly exposed by default. |
 | CMP-04 | Provide secrets through protected deployment files or a secret mechanism. Never build them into images or client assets.              | R1          | Image and repository inspection finds no private key, password, or provider token.             |
@@ -859,7 +857,7 @@ PostgreSQL and SeaweedFS form two recovery boundaries. Replication or object ver
 
 | **ID** | **Requirement**                                                                                                                                                     | **Release** | **Acceptance check**                                                                                                    |
 |--------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------|-------------------------------------------------------------------------------------------------------------------------|
-| RCV-01 | Run one coordinated backup every night. Pause required financial writes and file changes during the consistency window.                                             | R1          | The manifest records the nightly window and a consistent object inventory.                                              |
+| RCV-01 | Run one coordinated backup every night. Pause writes during the database dump and object inventory. Hold object deletion until the object copy finishes.                                             | R1          | The manifest records the nightly window and a consistent object inventory.                                              |
 | RCV-02 | Backup PostgreSQL, SeaweedFS objects, object inventory, checksums, manifest, schema and application versions, required configuration, and key recovery information. | R1          | A clean-host restore has every required input without access to the failed host.                                        |
 | RCV-03 | Keep an encrypted off-site S3-compatible copy with keys protected separately.                                                                                       | R1          | Loss of the primary host and local disks does not remove every recovery copy. The real service and region are recorded. |
 | RCV-04 | Restore on a clean host in maintenance mode before normal service resumes.                                                                                          | R1          | Public writes stay disabled until verification finishes.                                                                |
@@ -1016,9 +1014,9 @@ Provider approval is a safety boundary. Local service operation does not give a 
 | **Source**          | **Indexed content**                                  | **Access and freshness**                         |
 |---------------------|------------------------------------------------------|--------------------------------------------------|
 | User documents      | Approved receipts, statements, agreements, and notes | Owner scope. Reindex after each source version.  |
-| Transaction records | Approved descriptive fields and links                | Owner scope. Use structured tools for totals.    |
+| Transaction records | Not embedded. Reached through structured tools and full-text search | Owner scope. Use structured tools for totals.    |
 | Product help        | Approved help pages and field definitions            | Public or internal scope. Version each document. |
-| Reference documents | Only approved and licensed reference content         | Record source, version, and effective date.      |
+| Reference documents | Later. Only approved and licensed reference content | Record source, version, and effective date.      |
 
 ### 11.3 Retrieval Pipeline
 
@@ -1337,7 +1335,7 @@ Unit tests prove isolated rules. Integration tests prove real module boundaries.
 | **ID** | **Scenario**                                                                                             | **Expected result**                                                                                           |
 |--------|----------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|
 | AT-01  | Post a same-currency expense.                                                                            | Cash falls and expense rises by the same amount.                                                              |
-| AT-02  | Post a cross-currency expense with a manual rate.                                                        | Source and display values keep the rate, date, source, and author.                                            |
+| AT-02  | Post a cross-currency expense with a manual rate.                                                        | Stored source values keep the rate, date, source, and author. The display value is computed from them.                                            |
 | AT-03  | Transfer cash to savings.                                                                                | Net worth does not change. Income and expense do not change.                                                  |
 | AT-04  | Pay a credit card after a charge.                                                                        | The charge is expense once. The payment is only a transfer.                                                   |
 | AT-05  | Record a remittance with two currencies and two fees.                                                    | Both legs link. Fees are expense. Principal is not expense or income.                                         |
@@ -1469,9 +1467,7 @@ The items below are exact local-model, region, sizing, or later-scope decisions.
 | Tax needs                       | Required categories, reports, and jurisdictions                                                          | Later tax-export scope                                                     |
 | Exact data-residence regions    | Actual deployment, any approved external service, and backup regions                                     | Service activation and legal or privacy review                             |
 | Off-site backup service         | Exact S3-compatible service, account, region, and cost                                                   | Recovery implementation. Nightly schedule and 7/4/6 retention are decided. |
-| Cloud deployment provider       | Whether cloud hosting is used and which provider and region are selected                                 | Optional Compose cloud host and network runbook                            |
 | Queue sizing                    | Worker counts, concurrency, lease durations, and Redis result retention                                  | Final tuned performance and recovery configuration                         |
-| Future scale                    | Users beyond the confirmed single-user R1 baseline                                                       | Later capacity and availability decisions                                  |
 | Delivery estimates              | Actual dates, effort, model and infrastructure budget, and any additional support staffing               | Release planning after design and local-model tests                        |
 | Bank feeds                      | Target institutions, countries, and provider                                                             | Later integration plan                                                     |
 | Mobile offline scope            | Offline drafts, stored records, synchronization, and conflict rules                                      | Flutter storage and sync design                                            |
