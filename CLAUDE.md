@@ -14,6 +14,8 @@ Kanakkupilla is a single-user personal finance web app. It covers a multi-curren
 | [TEST.md](documents/TEST.md) | When writing tests. It covers which tests a change needs, conventions, and the AT-to-test map. |
 | [REVIEW.md](documents/REVIEW.md) | When reviewing code or self-reviewing before a commit. |
 | [DESIGN.md](documents/DESIGN.md) | Before building or changing UI. It holds the dark-only tokens, components, chart rules, and the design rules (`DS-xx`). |
+| [DELIVERY.md](documents/DELIVERY.md) | You need the R1 milestones (M0–M6), their plans and tasks, entry and exit gates, or which milestone delivers a requirement or `AT-xx`. |
+| [plans/](documents/plans/) | You are executing a milestone. Each file is the test-first plan for one milestone, written when that milestone starts. |
 | [Design preview](documents/design-artifact/Kanakkupilla/index.html) | You need to see a component or screen. Open it in a browser. DESIGN.md wins over it, and its CSS and `.kp-*` classes are preview-only, never app code. |
 
 When documents disagree, the PRD wins until both are updated together. Record a new architecture decision as an ADR in `documents/adr/` and as a row in the ARCHITECTURE decision log.
