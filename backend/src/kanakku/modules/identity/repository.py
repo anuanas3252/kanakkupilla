@@ -1,5 +1,5 @@
-"""Identity SQL (ARCHITECTURE 6.2): calls to the sign-in functions of migration 0003,
-and the session queries that run under a principal.
+"""Identity SQL (ARCHITECTURE 6.2): calls to the sign-in functions of migrations 0003
+and 0004, and the session queries that run under a principal.
 
 Sign-in runs before any principal exists, so it works through the SECURITY DEFINER
 functions `identity.signin_lookup`, `signin_throttle_state`, `record_signin_failure`,
@@ -27,6 +27,7 @@ from sqlalchemy.exc import DBAPIError
 
 from kanakku.modules.identity import models
 from kanakku.modules.identity.errors import (
+    CREDENTIALS_CHANGED,
     RECOVERY_CODE_USED,
     TOTP_REPLAY,
     SignInRefused,
@@ -37,14 +38,14 @@ type FailureReason = Literal[
     "bad_credentials", "bad_code", "stepup_failed", "throttled"
 ]
 
-_REFUSALS: Final = frozenset({TOTP_REPLAY, RECOVERY_CODE_USED})
+_REFUSALS: Final = frozenset({TOTP_REPLAY, RECOVERY_CODE_USED, CREDENTIALS_CHANGED})
 
 _THROTTLE_STATE: Final = text(
     "SELECT failures, last_failure_at"
     " FROM identity.signin_throttle_state(CAST(:since AS timestamptz))"
 )
 _SIGNIN_LOOKUP: Final = text(
-    "SELECT owner_id, password_hash, totp_secret_ct, totp_last_step"
+    "SELECT owner_id, password_hash, totp_secret_ct, totp_last_step, version"
     " FROM identity.signin_lookup(CAST(:login AS text))"
 )
 _RECORD_FAILURE: Final = text(
@@ -64,7 +65,8 @@ _OPEN_SESSION: Final = text(
     " CAST(:absolute_expires_at AS timestamptz), CAST(:totp_step AS bigint),"
     " CAST(:recovery_code_id AS uuid), CAST(:user_agent_class AS text),"
     " CAST(:attempt_id AS uuid), CAST(:login_hash AS bytea),"
-    " CAST(:audit_id AS uuid), CAST(:correlation_id AS text))"
+    " CAST(:audit_id AS uuid), CAST(:correlation_id AS text),"
+    " CAST(:expected_version AS int))"
 )
 
 
@@ -78,23 +80,27 @@ class ThrottleState:
 
 @dataclass(frozen=True, slots=True)
 class OwnerCredentials:
-    """What sign-in checks for the owner a login names."""
+    """What sign-in checks for the owner a login names, and the credential `version`
+    they belong to (`identity.open_session` refuses another one)."""
 
     owner_id: UUID
     password_hash: str = field(repr=False)
     totp_secret_ct: bytes = field(repr=False)
     totp_last_step: int
+    version: int
 
 
 @dataclass(frozen=True, slots=True)
 class OwnCredentials:
     """What a step-up checks for the signed-in owner: the login (for the failure log),
-    the password hash, the sealed TOTP secret, and the last TOTP step used."""
+    the password hash, the sealed TOTP secret, the last TOTP step used, and the
+    credential `version` they belong to."""
 
     login: str
     password_hash: str = field(repr=False)
     totp_secret_ct: bytes = field(repr=False)
     totp_last_step: int
+    version: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +136,11 @@ class SignInFailure:
 
 @dataclass(frozen=True, slots=True)
 class SessionOpening:
-    """A new session and its record. Exactly one of the second factors is set."""
+    """A new session and its record. Exactly one of the second factors is set.
+
+    `expected_version` is the owner's credential version that sign-in read with the
+    credentials it checked.
+    """
 
     session_id: UUID
     owner_id: UUID
@@ -144,6 +154,7 @@ class SessionOpening:
     login_hash: bytes = field(repr=False)
     audit_id: UUID
     correlation_id: str
+    expected_version: int
 
 
 def throttle_state(unit: UnitOfWork, *, since: datetime) -> ThrottleState:
@@ -166,6 +177,7 @@ def signin_lookup(unit: UnitOfWork, login: str) -> OwnerCredentials | None:
         password_hash=row.password_hash,
         totp_secret_ct=bytes(row.totp_secret_ct),
         totp_last_step=row.totp_last_step,
+        version=row.version,
     )
 
 
@@ -199,8 +211,9 @@ def open_session(unit: UnitOfWork, opening: SessionOpening) -> None:
     """Open the session, use up the second factor, and record the success.
 
     Raise `SignInRefused` when the database refuses: the TOTP step was used already
-    (KP001) or the recovery code was burnt already (KP002). The caller's transaction
-    is then failed and must be rolled back. Any other database error propagates.
+    (KP001), the recovery code was burnt already (KP002), or the owner's credential
+    version is no longer `expected_version` (KP003). The caller's transaction is then
+    failed and must be rolled back. Any other database error propagates.
     """
     params = {
         "session_id": opening.session_id,
@@ -215,6 +228,7 @@ def open_session(unit: UnitOfWork, opening: SessionOpening) -> None:
         "login_hash": opening.login_hash,
         "audit_id": opening.audit_id,
         "correlation_id": opening.correlation_id,
+        "expected_version": opening.expected_version,
     }
     try:
         unit.session.execute(_OPEN_SESSION, params)
@@ -343,6 +357,7 @@ def own_credentials(unit: UnitOfWork, owner_id: UUID) -> OwnCredentials | None:
             owners.c.password_hash,
             owners.c.totp_secret_ct,
             owners.c.totp_last_step,
+            owners.c.version,
         ).where(owners.c.id == owner_id)
     ).one_or_none()
     if row is None:
@@ -352,20 +367,30 @@ def own_credentials(unit: UnitOfWork, owner_id: UUID) -> OwnCredentials | None:
         password_hash=row.password_hash,
         totp_secret_ct=bytes(row.totp_secret_ct),
         totp_last_step=row.totp_last_step,
+        version=row.version,
     )
 
 
-def advance_totp_step(unit: UnitOfWork, *, owner_id: UUID, step: int) -> bool:
-    """Use up TOTP step `step`: True only if it is above the last step used.
+def advance_totp_step(
+    unit: UnitOfWork, *, owner_id: UUID, step: int, expected_version: int
+) -> bool:
+    """Use up TOTP step `step`: True only if it is above the last step used and the
+    owner's credential version is still `expected_version`.
 
-    The check and the write are one statement, so two requests with one code cannot
-    both win. It locks the owner row, which sign-in (`identity.open_session`) locks
-    first as well: a command that also changes sessions calls this before it does.
+    The checks and the write are one statement, so two requests with one code cannot
+    both win, and a check made with credentials that a change replaced meanwhile
+    cannot write. It locks the owner row, which sign-in (`identity.open_session`)
+    locks first as well: a command that also changes sessions calls this before it
+    does.
     """
     owners = models.owners
     result = unit.session.execute(
         update(owners)
-        .where(owners.c.id == owner_id, owners.c.totp_last_step < step)
+        .where(
+            owners.c.id == owner_id,
+            owners.c.totp_last_step < step,
+            owners.c.version == expected_version,
+        )
         .values(totp_last_step=step)
         .returning(owners.c.id)
     )

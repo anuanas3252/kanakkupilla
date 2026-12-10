@@ -23,7 +23,9 @@ principal. The steps:
 5. `identity.open_session` uses up the step or burns the code, revokes the owner's
    other sessions after a recovery code (ACC-02), opens the session, and records the
    success, in one statement. It refuses a step or a code that a concurrent sign-in
-   used first (KP001, KP002).
+   used first (KP001, KP002), and a sign-in whose credentials a credential change
+   replaced after step 2 read them (KP003): step 2 reads the owner's credential
+   `version` with the credentials, and every credential change increments it.
 
 Every refusal in steps 3 to 5 records the failure in a transaction of its own (a log
 row that the throttle counts and one audit row) and then raises the one error
@@ -62,8 +64,10 @@ work runs inside one.
 5. One transaction uses up the TOTP step (it must be above the last one used, as at
    sign-in, so a step-up code cannot be replayed and cannot be used to sign in), sets
    `step_up_at` on the current session, and writes the audit event. If another request
-   used the step first, that is the same failure as a wrong code. If the session was
-   revoked meanwhile, nothing is written and the answer is 401.
+   used the step first, or a credential change replaced the checked credentials (the
+   owner's `version` is no longer the one read in step 2), that is the same failure as
+   a wrong code. If the session was revoked meanwhile, nothing is written and the
+   answer is 401.
 
 Admin commands
 --------------
@@ -306,6 +310,7 @@ def sign_in(
         login_hash=attempt.login_hash,
         audit_id=new_id(),
         correlation_id=attempt.correlation_id,
+        expected_version=verified.version,
     )
     try:
         with deps.uow(None) as unit:
@@ -425,8 +430,14 @@ def step_up(deps: IdentityDeps, principal: Principal, req: StepUpRequest) -> Non
         raise sign_in_failed()
 
     with deps.uow(principal) as unit:
-        # The owner row first (lock order), and the step check is part of the write.
-        if repository.advance_totp_step(unit, owner_id=principal.owner_id, step=step):
+        # The owner row first (lock order); the step and version checks are part of
+        # the write.
+        if repository.advance_totp_step(
+            unit,
+            owner_id=principal.owner_id,
+            step=step,
+            expected_version=credentials.version,
+        ):
             if not repository.mark_step_up(
                 unit, owner_id=principal.owner_id, session_id=session_id, at=at
             ):
@@ -441,7 +452,8 @@ def step_up(deps: IdentityDeps, principal: Principal, req: StepUpRequest) -> Non
             )
             unit.commit()
             return
-    # Another request used this step first: the same failure as a wrong code.
+    # Another request used this step first, or a credential change replaced what we
+    # checked: the same failure as a wrong code.
     attempt.record_failure("stepup_failed")
     raise sign_in_failed()
 
