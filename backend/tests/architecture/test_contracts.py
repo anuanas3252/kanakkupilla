@@ -56,6 +56,18 @@ BROKEN_CASES = [
     ),
     pytest.param(
         "sr18-outbound-http",
+        {"modules/bad.py": "import httpx2\n"},
+        "kanakku.modules.bad -> httpx2",
+        id="module-imports-httpx2",
+    ),
+    pytest.param(
+        "sr18-outbound-http",
+        {"platform/bad.py": "from httpx2 import Client\n"},
+        "kanakku.platform.bad -> httpx2",
+        id="platform-imports-httpx2",
+    ),
+    pytest.param(
+        "sr18-outbound-http",
         {"entrypoints/bad.py": "from requests import get\n"},
         "kanakku.entrypoints.bad -> requests",
         id="entrypoint-imports-requests",

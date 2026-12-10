@@ -39,7 +39,7 @@ dev = [
     "bandit>=1.9.4",
     "filelock>=4.4.2",
     "grimp>=3.20",
-    "httpx>=0.29.0",
+    "httpx2>=2.18.1",  # Starlette TestClient. Tests only: SR-18 forbids it in src.
     "import-linter>=2.17",
     "kanakku[ai,api,backup,documents,worker]",
     "mypy>=2.4.1",
@@ -115,4 +115,4 @@ id = "sr18-outbound-http"
 name = "outbound HTTP only through platform/http (SR-18)"
 type = "forbidden"
 source_modules = ["kanakku"]
-forbidden_modules = ["httpx", "requests"]
+forbidden_modules = ["httpx", "httpx2", "requests"]
