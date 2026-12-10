@@ -22,7 +22,27 @@ When documents disagree, the PRD wins until both are updated together. Record a 
 
 ## Commands
 
-None exist yet. The planned interface is the `make` targets in ARCHITECTURE §14.1 and TEST.md §7, such as `make ci`, `make test-unit`, `make test-int`, and `make test-at ID=AT-07`. Milestone M0 creates them. Do not invent other commands.
+Run everything from the repository root with `make`. Run `make help` for the list. Python commands run in `backend/` through `uv run --locked`. Web commands run `pnpm --filter web ...`, and need `pnpm install --frozen-lockfile` first. Do not invent other commands. A new target goes in the `Makefile` with a `##` help line.
+
+| Target | Runs |
+|---|---|
+| `make check-gitignore` | The ignore rules cover secrets and build output only |
+| `make lint` | ruff (backend and `infra/scripts`), ESLint, and the raw-colour check |
+| `make typecheck` | mypy strict (backend, its tests, `infra/scripts`) and `tsc` |
+| `make boundaries` | import-linter contracts and `tests/architecture` |
+| `make test-unit` | Backend unit and tooling tests (parallel), then web unit tests |
+| `make test-property` | Hypothesis tests in `tests/property` (exit 5, no tests, is accepted) |
+| `make test-int` | Fresh `kanakku-test` stack on `127.0.0.1:55432`, integration tests with `TEST_INT_WORKERS` (default 2), then the stack is always removed |
+| `make test-stack-up`, `make test-stack-down` | The `kanakku-test` stack alone. Do not use them while another run uses the stack |
+| `make test-at ID=AT-07` | One acceptance scenario: `pytest --at AT-07` and `playwright test --grep @AT-07`. Either side may find no tests |
+| `make test-ai`, `make test-recovery`, `make test-perf` | `tests/ai_eval`, `tests/recovery`, `tests/perf` (exit 5 is accepted until they have tests) |
+| `make setup-secrets ENV=<dev\|test\|prod>` | Creates the missing secret files in `infra/secrets/<env>` and never overwrites |
+| `make build` | Builds `kanakku/api` and `kanakku/caddy-web`, then checks them |
+| `make scan` | Builds the images, then runs the dependency, static, secret, image, and licence scans (needs `gitleaks` and `trivy`) |
+| `make check-design-bundle` | Builds the web app for production and fails if `data-design-guide` is in the bundle (DS-20) |
+| `make ci` | Every gate in ARCHITECTURE §15 order: `check-gitignore`, `lint`, `lint-infra`, `typecheck`, `boundaries`, `test-unit`, `test-property`, `test-contract`, `test-int`, `scan`, `build`, `check-design-bundle`, `test-e2e`, then `infra/scripts/at_report.py`. It stops at the first failure |
+
+Tag every acceptance test with its ID: `@pytest.mark.at("AT-07")` in Python and `@AT-07` in the Playwright title. `backend/tests/acceptance_map.toml` lists which milestone owns each scenario. `make ci` fails when a scenario of a completed milestone has no tagged test.
 
 ## Editing the PRD
 
