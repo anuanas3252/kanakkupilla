@@ -23,9 +23,10 @@ from alembic import command
 from alembic.config import Config
 from psycopg import sql
 from psycopg.rows import TupleRow
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from kanakku.platform.db.schema import RUNTIME_ROLES, SCHEMAS
 
@@ -132,6 +133,30 @@ def admin_connection(url: URL, database: str) -> Iterator[psycopg.Connection[Tup
     """An autocommit connection, for statements such as CREATE DATABASE."""
     with psycopg.connect(**psycopg_params(url, database), autocommit=True) as conn:
         yield conn
+
+
+@contextmanager
+def admin_probe(admin: URL, database: str) -> Iterator[Connection]:
+    """A superuser connection to `database` whose transaction always rolls back.
+
+    For guard tests that must create a state only a superuser can create, such as an
+    object owned by a runtime role or a role with a dangerous attribute. Roles are
+    cluster-wide and other workers share the cluster, so nothing done here may commit.
+    """
+    engine = create_engine(
+        admin.set(database=database),
+        poolclass=NullPool,
+        hide_parameters=True,
+        connect_args={"application_name": HARNESS_APPLICATION},
+    )
+    try:
+        with engine.connect() as conn:
+            try:
+                yield conn
+            finally:
+                conn.rollback()
+    finally:
+        engine.dispose()
 
 
 def apply_database_acl(admin: URL, database: str) -> None:
