@@ -112,3 +112,24 @@ build: ## Build the kanakku/api and kanakku/caddy-web images (tag IMAGE_TAG, def
 		kanakku/caddy-web:$(IMAGE_TAG) caddy version
 	caps="$$(docker run --rm kanakku/caddy-web:$(IMAGE_TAG) getcap /usr/bin/caddy)"; \
 		test -z "$$caps" || { echo "caddy has file capabilities: $$caps"; exit 1; }
+
+# --- Admin CLI ---
+# The admin commands run as kanakku_migrator, in a one-off container of the `migrate` service
+# of the production stack (the API role may not create the owner or change the maintenance
+# flag). `kanakku-cli` is on the image PATH. LOGIN and REASON reach the recipe as environment
+# variables (Make exports command-line variables), so the shell quotes them and a value cannot
+# add arguments. create-owner asks for the password, then prints the TOTP secret and the
+# recovery codes once.
+PROD_COMPOSE := docker compose -p kanakku-prod --env-file infra/compose/env/prod.env -f infra/compose/compose.yaml
+KANAKKU_CLI := $(PROD_COMPOSE) run --rm migrate kanakku-cli
+
+.PHONY: create-owner maintenance-on maintenance-off
+create-owner: ## Create the single owner for LOGIN=<name> (asks for the password; shows the TOTP secret and codes once)
+	@test -n "$${LOGIN:-}" || { echo "usage: make create-owner LOGIN=<name>" >&2; exit 2; }
+	$(KANAKKU_CLI) create-owner --login "$$LOGIN"
+
+maintenance-on: ## Turn maintenance mode on, so unsafe requests get 503 (optional REASON="one line")
+	$(KANAKKU_CLI) maintenance on $${REASON:+--reason "$$REASON"}
+
+maintenance-off: ## Turn maintenance mode off
+	$(KANAKKU_CLI) maintenance off
