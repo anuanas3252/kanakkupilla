@@ -19,14 +19,18 @@ check-gitignore: ## Check that the ignore rules cover secrets and build output o
 # Python commands run in backend/ through uv. --locked stops if uv.lock is out of date with
 # pyproject.toml; run `uv lock` in backend/ after changing dependencies.
 UV_RUN := uv run --locked --directory backend
+# infra/scripts gets the backend ruff and mypy settings (the path is relative to backend/).
+# The one relaxation there is that scripts may print (ruling G3).
+INFRA_SCRIPTS := ../infra/scripts
 
 .PHONY: lint typecheck boundaries test-unit
-lint: ## Lint and check formatting (ruff)
+lint: ## Lint and check formatting (ruff) of the backend and infra/scripts
 	$(UV_RUN) ruff check
-	$(UV_RUN) ruff format --check
+	$(UV_RUN) ruff check --ignore T201 $(INFRA_SCRIPTS)
+	$(UV_RUN) ruff format --check . $(INFRA_SCRIPTS)
 
-typecheck: ## Type-check the backend and its tests (mypy strict)
-	$(UV_RUN) mypy src tests
+typecheck: ## Type-check the backend, its tests, and infra/scripts (mypy strict)
+	$(UV_RUN) mypy src tests $(INFRA_SCRIPTS)
 
 boundaries: ## Check import boundaries (import-linter contracts and architecture tests)
 	$(UV_RUN) lint-imports
@@ -34,3 +38,20 @@ boundaries: ## Check import boundaries (import-linter contracts and architecture
 
 test-unit: ## Run the backend unit and tooling tests in parallel
 	$(UV_RUN) pytest tests/unit tests/tooling -n auto
+
+# --- Secrets ---
+.PHONY: setup-secrets
+setup-secrets: ## Create the missing secrets for ENV=<dev|test|prod> in infra/secrets/ (never overwrites)
+	python3 infra/scripts/setup_secrets.py --env "$(ENV)"
+
+# --- Test stack ---
+# The disposable test database (Compose project kanakku-test, 127.0.0.1:55432 or
+# KANAKKU_TEST_PG_PORT). Every command names the project, so it touches nothing else.
+TEST_COMPOSE := docker compose -p kanakku-test -f infra/compose/compose.test.yaml
+
+.PHONY: test-stack-up test-stack-down
+test-stack-up: ## Start the test database and wait until it is healthy (needs setup-secrets ENV=test)
+	$(TEST_COMPOSE) up -d --wait --wait-timeout 120
+
+test-stack-down: ## Stop the test database and delete its data
+	$(TEST_COMPOSE) down -v
