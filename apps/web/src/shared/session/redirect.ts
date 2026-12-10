@@ -1,6 +1,7 @@
 // The sign-in page takes a `redirect` parameter: where to go after sign-in. A parameter is input
 // from the URL, so it must never send the owner to another site (an open redirect). Only a
-// same-origin path is allowed. The sign-in page reads the parameter through safeRedirectPath.
+// same-origin path is allowed. This file holds the one rule, safeRedirectPath. The sign-in page
+// reads the parameter through safeRedirect (shared/navigation), which adds only a fallback to "/".
 
 export const SIGN_IN_PATH = "/sign-in";
 

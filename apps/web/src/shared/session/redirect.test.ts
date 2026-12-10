@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { safeRedirectPath, signInUrl } from "./redirect";
 
 // Values an attacker may put in the redirect parameter, so that sign-in sends the owner to
-// another site. T27 reads the parameter through safeRedirectPath and must drop every one.
+// another site. The sign-in page reads the parameter through safeRedirect, which uses
+// safeRedirectPath, so both must drop every one.
 const HOSTILE = [
   "//evil.example",
   "//evil.example/x",

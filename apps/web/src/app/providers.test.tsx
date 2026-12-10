@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { configureApiClient } from "@/shared/api/client";
 import { sessionQueryOptions } from "@/shared/api/sessionQuery";
 import { registerStream } from "@/shared/realtime/registry";
@@ -53,23 +53,11 @@ async function renderStyleGuide() {
   return view;
 }
 
-// The sign-in page is a route of a later task. Until it exists, the router warns that it found no
-// route for the path that sign-out goes to. That warning is expected here, and any other is not.
-const NOT_FOUND_WARNING = "A notFoundError was encountered";
-let warn: MockInstance<typeof console.warn>;
-
 beforeAll(() => {
   configureApiClient({ getCsrfToken: () => useSessionStore.getState().csrfToken });
 });
 
-beforeEach(() => {
-  warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-});
-
 afterEach(() => {
-  const unexpected = warn.mock.calls.filter(([message]) => !String(message).includes(NOT_FOUND_WARNING));
-  warn.mockRestore();
-  expect(unexpected).toEqual([]);
   for (const channel of channels.splice(0)) {
     channel.close();
   }

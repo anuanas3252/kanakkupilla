@@ -22,6 +22,14 @@ export function TypedLinks() {
   return (
     <>
       <Link to="/_design">Style guide</Link>
+      <Link to="/sign-in">Sign in</Link>
+      <Link to="/sign-in" search={{ redirect: "/accounts" }}>
+        Sign in, then accounts
+      </Link>
+      {/* @ts-expect-error The redirect of the sign-in page is a string. */}
+      <Link to="/sign-in" search={{ redirect: 42 }}>
+        Sign in, then nowhere
+      </Link>
       {/* @ts-expect-error "/no-such-route" is not a route of the registered router. */}
       <Link to="/no-such-route">Nowhere</Link>
     </>
