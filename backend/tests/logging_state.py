@@ -74,7 +74,13 @@ class ProcessState:
 
 
 def _is_pytest_handler(handler: logging.Handler) -> bool:
-    """pytest puts its own capture handlers on the root logger for each test phase."""
+    """pytest puts its own capture handlers on the root logger for each test phase.
+
+    The guard leaves them out of the snapshot, and `restore_state` leaves them where
+    they are, so it cannot see a pytest handler that a test leaked, by design. A test
+    that adds one must remove it itself. `tests/tooling/test_process_state_guard.py`
+    counts the root handlers around each of its own tests for that reason.
+    """
     return type(handler).__module__.startswith("_pytest.")
 
 
