@@ -12,14 +12,20 @@ from kanakku.platform.db.migration_helpers import (
     owner_rls_statements,
 )
 
-OWNER_ID_PREDICATE = "owner_id = current_setting('app.owner_id', true)::uuid"
-ID_PREDICATE = "id = current_setting('app.owner_id', true)::uuid"
+# Controller ruling (Task 10/11): NULLIF turns an empty setting into NULL, so a session
+# that set the owner in an earlier transaction sees no rows instead of a cast error.
+OWNER_ID_PREDICATE = (
+    "owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid"
+)
+ID_PREDICATE = "id = NULLIF(current_setting('app.owner_id', true), '')::uuid"
 
 
 def test_owner_rls_statements_force_rls_and_policy():
     sql = owner_rls_statements("ops.rls_probe")
     assert sql[1] == "ALTER TABLE ops.rls_probe FORCE ROW LEVEL SECURITY"
-    assert "owner_id = current_setting('app.owner_id', true)::uuid" in sql[2]
+    assert (
+        "owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid" in sql[2]
+    )
 
 
 def test_owner_rls_statements_are_enable_force_then_policy():

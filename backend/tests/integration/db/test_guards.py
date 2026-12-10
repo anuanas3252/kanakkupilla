@@ -34,7 +34,9 @@ SEVEN_ROLES = {
     "kanakku_dispatcher",
     "kanakku_backup",
 }
-PREDICATE = "owner_id = current_setting('app.owner_id', true)::uuid"
+PREDICATE = "owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid"
+# The policy text before the controller ruling: an empty setting raises 22P02.
+OLD_PREDICATE = "owner_id = current_setting('app.owner_id', true)::uuid"
 SAFE_SEARCH_PATH = "SET search_path = pg_catalog, pg_temp"
 
 
@@ -88,8 +90,14 @@ DEFECTS = {
         "ALTER TABLE {t} ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE {t} FORCE ROW LEVEL SECURITY",
         "CREATE POLICY owner_isolation ON {t}"
-        " USING (owner_id = current_setting('app.other', true)::uuid)"
-        " WITH CHECK (owner_id = current_setting('app.other', true)::uuid)",
+        " USING (owner_id = NULLIF(current_setting('app.other', true), '')::uuid)"
+        " WITH CHECK (owner_id = NULLIF(current_setting('app.other', true), '')::uuid)",
+    ],
+    "policy_without_nullif": [
+        "ALTER TABLE {t} ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE {t} FORCE ROW LEVEL SECURITY",
+        f"CREATE POLICY owner_isolation ON {{t}} USING ({OLD_PREDICATE})"
+        f" WITH CHECK ({OLD_PREDICATE})",
     ],
     "policy_checks_nothing_on_write": [
         "ALTER TABLE {t} ENABLE ROW LEVEL SECURITY",

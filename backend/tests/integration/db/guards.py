@@ -40,9 +40,11 @@ RESTRICTED_ROLES: Final[tuple[str, ...]] = (*RUNTIME_ROLES, BACKUP)
 # TRIGGER attaches code, and REFERENCES a foreign key, to a table the role cannot read.
 RLS_BYPASSING_PRIVILEGES: Final = ("TRUNCATE", "REFERENCES", "TRIGGER")
 
-# The owner_rls_statements predicate as pg_get_expr prints it.
+# The owner_rls_statements predicate as pg_get_expr prints it. The form without NULLIF
+# is a finding: it raises on the '' that a reused pooled session holds.
 _OWNER_PREDICATES: Final = [
-    f"({column} = (current_setting('app.owner_id'::text, true))::uuid)"
+    f"({column} = (NULLIF(current_setting('app.owner_id'::text, true),"
+    " ''::text))::uuid)"
     for column in ("owner_id", "id")
 ]
 # The last schema of a search_path setting is pg_temp. A quoted name ends in `"`.

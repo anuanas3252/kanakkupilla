@@ -3,6 +3,11 @@
 
 The probe table lives in `ops`, the one module schema every runtime role may use, so
 the test needs no schema grant.
+
+A pooled session that set `app.owner_id` in one transaction reads it back as '' in the
+next. By the controller ruling the policy turns '' into NULL with NULLIF, so such a
+session without a principal sees and changes no rows, and cannot insert, instead of
+failing on the uuid cast. The `reused_session` tests check exactly that case.
 """
 
 from collections.abc import Iterator
@@ -12,7 +17,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Connection, Engine, text
-from sqlalchemy.exc import DataError, ProgrammingError
+from sqlalchemy.exc import ProgrammingError
 
 from kanakku.platform.db.engine import create_db_engine
 from kanakku.platform.db.migration_helpers import apply_owner_rls
@@ -27,6 +32,12 @@ LABELS = text("select label from ops.owner_rls_probe order by label")
 INSERT = text(
     "insert into ops.owner_rls_probe (owner_id, label) values (:owner, :label)"
 )
+BACKEND_PID = text("select pg_backend_pid()")
+OWNER_SETTING = text("select current_setting('app.owner_id', true)")
+WRITES = {
+    "update": text("update ops.owner_rls_probe set label = 'x'"),
+    "delete": text("delete from ops.owner_rls_probe"),
+}
 
 
 @pytest.fixture
@@ -39,7 +50,12 @@ def probe_table(migrator_engine: Engine) -> Iterator[str]:
             )
         )
         apply_owner_rls(Operations(MigrationContext.configure(c)), PROBE)
-        c.execute(text("grant select, insert on ops.owner_rls_probe to kanakku_api"))
+        c.execute(
+            text(
+                "grant select, insert, update, delete on ops.owner_rls_probe"
+                " to kanakku_api"
+            )
+        )
         # The migrator bypasses RLS, so it may seed rows for both owners.
         c.execute(INSERT, {"owner": OWNER_A, "label": "a"})
         c.execute(INSERT, {"owner": OWNER_B, "label": "b"})
@@ -51,18 +67,43 @@ def probe_table(migrator_engine: Engine) -> Iterator[str]:
 
 
 @pytest.fixture
-def api_session(worker_db: str) -> Iterator[Connection]:
-    """A new kanakku_api session, in which `app.owner_id` has never been set."""
+def api_pool(worker_db: str) -> Iterator[Engine]:
+    """A new kanakku_api engine with one pooled session, reused by each checkout."""
     engine = create_db_engine(
         role_url("kanakku_api", worker_db),
         pool_size=1,
         application_name="kanakku-test-owner-rls",
     )
     try:
-        with engine.connect() as c:
-            yield c
+        yield engine
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def api_session(api_pool: Engine) -> Iterator[Connection]:
+    """A new kanakku_api session, in which `app.owner_id` has never been set."""
+    with api_pool.connect() as c:
+        yield c
+
+
+def _use_as_owner_a(pool: Engine) -> int:
+    """Commit one transaction as owner A on the pooled session. Return its pid."""
+    with pool.connect() as c:
+        c.execute(SET_OWNER, {"owner": str(OWNER_A)})
+        assert c.scalars(LABELS).all() == ["a"]
+        pid = c.scalar(BACKEND_PID)
+        c.commit()
+    assert isinstance(pid, int)
+    return pid
+
+
+def _reuse(pool: Engine, pid: int) -> Connection:
+    """Check the session out again, with no principal, and prove that it is reused."""
+    c = pool.connect()
+    assert c.scalar(BACKEND_PID) == pid
+    assert c.scalar(OWNER_SETTING) == ""
+    return c
 
 
 def test_apply_owner_rls_satisfies_the_guard(probe_table, migrator_engine):
@@ -80,14 +121,26 @@ def test_unset_owner_sees_no_rows(probe_table, api_session):
     assert api_session.scalars(LABELS).all() == []
 
 
-def test_owner_setting_ends_with_the_transaction(probe_table, api_session):
-    api_session.execute(SET_OWNER, {"owner": str(OWNER_A)})
-    api_session.rollback()
-    # The setting now exists in the session with an empty value, and '' is not a
-    # uuid: the policy fails closed with an error instead of showing rows.
-    with pytest.raises(DataError) as error:
-        api_session.scalars(LABELS).all()
-    assert sqlstate_of(error.value) == "22P02"
+def test_reused_session_without_principal_sees_no_rows(probe_table, api_pool):
+    pid = _use_as_owner_a(api_pool)
+    with _reuse(api_pool, pid) as c:
+        assert c.scalars(LABELS).all() == []
+
+
+@pytest.mark.parametrize("statement", WRITES.values(), ids=WRITES.keys())
+def test_reused_session_without_principal_changes_no_rows(
+    probe_table, api_pool, statement
+):
+    pid = _use_as_owner_a(api_pool)
+    with _reuse(api_pool, pid) as c:
+        assert c.execute(statement).rowcount == 0
+
+
+def test_reused_session_without_principal_cannot_insert(probe_table, api_pool):
+    pid = _use_as_owner_a(api_pool)
+    with _reuse(api_pool, pid) as c, pytest.raises(ProgrammingError) as error:
+        c.execute(INSERT, {"owner": OWNER_A, "label": "x"})
+    assert sqlstate_of(error.value) == "42501"
 
 
 def test_owner_inserts_own_row(probe_table, api_session):

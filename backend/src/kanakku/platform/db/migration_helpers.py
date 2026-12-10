@@ -3,10 +3,14 @@
 A migration that creates an owned table calls `apply_owner_rls(op, "<schema>.<table>")`
 in the same migration. That enables and forces row-level security on the table and
 creates the `owner_isolation` policy, which shows and accepts only the rows of the owner
-in `app.owner_id`. The unit of work sets that value from a `Principal` (SR-01). The
-policy fails closed. In a session that never set the value, `current_setting(..., true)`
-is NULL and no row matches. After an earlier transaction of the same session set it
-locally, the value is '' and the cast to uuid raises an error.
+in `app.owner_id`. The unit of work sets that value from a `Principal` (SR-01).
+
+The policy fails closed. In a session that never set the value,
+`current_setting(..., true)` is NULL. In a pooled session that set it locally in an
+earlier transaction, it is ''. NULLIF turns '' into NULL too, so without a principal the
+predicate is `<col> = NULL`, which is never true: no row is visible or changed, and an
+insert fails the WITH CHECK. Without NULLIF, '' would raise on the uuid cast (controller
+ruling, Tasks 10 and 11).
 
 The integration guard `find_tables_without_forced_rls` fails on any table in the module
 schemas that lacks this, except the tables in `NON_OWNED_TABLES`.
@@ -48,7 +52,9 @@ def owner_rls_statements(
     if owner_column not in _OWNER_COLUMNS:
         message = f"owner column must be owner_id or id: {owner_column!r}"
         raise ValueError(message)
-    predicate = f"{owner_column} = current_setting('app.owner_id', true)::uuid"
+    predicate = (
+        f"{owner_column} = NULLIF(current_setting('app.owner_id', true), '')::uuid"
+    )
     return [
         f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
         f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
