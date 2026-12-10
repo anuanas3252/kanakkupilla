@@ -1,0 +1,50 @@
+# Development edge. The same as Caddyfile, except two things:
+#   - The default handle proxies to the Vite dev server (web-dev:5173) instead of serving /srv.
+#   - The CSP allows what Vite's dev server and HMR need: an inline module script (the React
+#     refresh preamble), inline <style> elements (CSS hot update), and the HMR WebSocket.
+# The header test runs against the production Caddyfile only. Never use this file in production.
+# compose.dev.yaml mounts it over /etc/caddy/Caddyfile.
+
+# Global options.
+{
+	admin off
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+	# Caddy cannot add its local CA to the container's trust store, and it logs an error when it
+	# tries. Trust the CA in the browser once instead (SECURITY, operations checklist).
+	skip_install_trust
+}
+
+{$KANAKKU_HOSTNAME} {
+	tls {$KANAKKU_TLS_MODE}
+
+	request_body {
+		max_size 50MB
+	}
+
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://{$KANAKKU_HOSTNAME}; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "microphone=(self), camera=(self), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000 {
+			header_up X-Request-ID {http.request.uuid}
+		}
+	}
+
+	# Vite serves the source with hot reload. Caddy proxies the HMR WebSocket as well.
+	handle {
+		reverse_proxy web-dev:5173
+	}
+}
+
+http://{$KANAKKU_HOSTNAME} {
+	header -Server
+	redir https://{host}{uri} permanent
+}

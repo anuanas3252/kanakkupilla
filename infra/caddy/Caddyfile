@@ -1,0 +1,58 @@
+# Production edge (ARCHITECTURE 11.7, SECURITY SR-24). Baked into kanakku/caddy-web as
+# /etc/caddy/Caddyfile. Caddyfile.dev is the development variant: keep the two in step.
+#
+# Caddy runs as uid 10002 with every capability dropped, so it listens on 8080 and 8443. The
+# compose file publishes 80 and 443 to those ports. Settings come from the environment:
+#   KANAKKU_HOSTNAME   the site name, for example kanakku.localhost
+#   KANAKKU_TLS_MODE   the tls argument, for example internal (Caddy's local CA)
+
+# Global options.
+{
+	# No admin API: nothing can reconfigure the proxy at run time.
+	admin off
+	http_port 8080
+	https_port 8443
+	# The plain-HTTP site below does the redirect, with the public port 443 (not 8443).
+	auto_https disable_redirects
+	# Caddy cannot add its local CA to the container's trust store, and it logs an error when it
+	# tries. Trust the CA in the browser once instead (SECURITY, operations checklist).
+	skip_install_trust
+}
+
+{$KANAKKU_HOSTNAME} {
+	tls {$KANAKKU_TLS_MODE}
+
+	# First of three size limits (ARCHITECTURE 11.6). The API and the workers enforce their own.
+	request_body {
+		max_size 50MB
+	}
+
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "microphone=(self), camera=(self), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	handle /api/* {
+		# The API takes its correlation ID from this header. header_up replaces any value the
+		# client sent, so a client cannot choose the ID.
+		reverse_proxy api:8000 {
+			header_up X-Request-ID {http.request.uuid}
+		}
+	}
+
+	# The built web app. Unknown paths fall back to index.html for the client-side router.
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+http://{$KANAKKU_HOSTNAME} {
+	header -Server
+	redir https://{host}{uri} permanent
+}
