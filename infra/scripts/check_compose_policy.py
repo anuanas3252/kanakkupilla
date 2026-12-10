@@ -24,6 +24,11 @@ already substituted and every override file is already merged. The rules:
 7. Every service runs as a user that is not root, except the services in
    `ROOT_ENTRYPOINT_ALLOWED`.
 8. postgres, api, and caddy have a health check that is not disabled.
+9. Every service logs with `driver: json-file` and sets `max-size` (a whole number
+   and a unit k, m or g, such as `10m`) and `max-file` (a whole number of 1 or more)
+   in `logging.options`. Docker's default json-file driver never rotates its files, so
+   without both options a container log grows until the disk is full. Driver `none`
+   turns the logs off, and another driver is not rotated by these options.
 
 Exit status: 0 when there is no violation, 1 when there are violations (one line
 each, on stderr), and 2 when the input is not a resolved Compose config. Standard
@@ -53,6 +58,9 @@ ALLOWED_CAPS: dict[str, frozenset[str]] = {
 ROOT_ENTRYPOINT_ALLOWED = frozenset({"postgres"})
 ROOT_USERS = frozenset({"root", "0"})
 HEALTHCHECKED = ("postgres", "api", "caddy")
+LOG_DRIVER = "json-file"
+MAX_SIZE = re.compile(r"[1-9][0-9]*[kmg]", re.IGNORECASE)
+MAX_FILE = re.compile(r"[0-9]+")
 
 SECRET_NAME = re.compile(r"PASSWORD|SECRET|TOKEN|KEY", re.IGNORECASE)
 FILE_SUFFIX = "_FILE"
@@ -166,6 +174,35 @@ def _healthchecks(services: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _logging(name: str, service: dict[str, Any]) -> list[str]:
+    logging = service.get("logging")
+    if not isinstance(logging, dict) or not logging:
+        return [
+            f"{name}: has no logging; set driver {LOG_DRIVER} with max-size and "
+            f"max-file, so Docker rotates the container log"
+        ]
+    options = logging.get("options")
+    if not isinstance(options, dict):
+        options = {}
+    problems: list[str] = []
+    driver = logging.get("driver")
+    if driver != LOG_DRIVER:
+        problems.append(f"logging driver is {driver or '(unset)'}, not {LOG_DRIVER}")
+    size = options.get("max-size")
+    if size is None:
+        problems.append("logging.options lacks max-size")
+    elif not MAX_SIZE.fullmatch(str(size)):
+        problems.append(f"logging.options max-size {size!r} is not a size such as 10m")
+    count = options.get("max-file")
+    if count is None:
+        problems.append("logging.options lacks max-file")
+    elif not (MAX_FILE.fullmatch(str(count)) and int(str(count)) >= 1):
+        problems.append(
+            f"logging.options max-file {count!r} is not a whole number of 1 or more"
+        )
+    return [f"{name}: {'; '.join(problems)}"] if problems else []
+
+
 def check_policy(config: dict[str, Any], *, bind_address: str = LOOPBACK) -> list[str]:
     """Return one message per violation in a resolved Compose config."""
     services: dict[str, Any] = config.get("services") or {}
@@ -178,6 +215,7 @@ def check_policy(config: dict[str, Any], *, bind_address: str = LOOPBACK) -> lis
         violations += _environment(name, service)
         violations += _image(name, service)
         violations += _user(name, service)
+        violations += _logging(name, service)
     for network in INTERNAL_NETWORKS:
         if network not in networks:
             violations.append(f"network {network}: missing; it must be internal")

@@ -25,6 +25,11 @@ def _hardened(**service: Any) -> dict[str, Any]:
     }
 
 
+def _rotated_logs() -> dict[str, Any]:
+    """The logging block of every service: json-file with rotation. A fresh copy."""
+    return {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}
+
+
 def _port(published: str, target: int, host_ip: str | None) -> dict[str, Any]:
     port: dict[str, Any] = {
         "mode": "ingress",
@@ -62,6 +67,7 @@ def valid_config() -> dict[str, Any]:
                 },
                 networks={"data": None},
                 healthcheck={"test": ["CMD", "pg_isready"]},
+                logging=_rotated_logs(),
             ),
             "migrate": _hardened(
                 image="kanakku/api:dev",
@@ -69,6 +75,7 @@ def valid_config() -> dict[str, Any]:
                 user="10001:10001",
                 environment={**app_env, "KANAKKU_DB_USER": "kanakku_migrator"},
                 networks={"data": None},
+                logging=_rotated_logs(),
             ),
             "api": _hardened(
                 image="kanakku/api:dev",
@@ -77,6 +84,7 @@ def valid_config() -> dict[str, Any]:
                 environment={**app_env, "KANAKKU_DB_USER": "kanakku_api"},
                 networks={"app": None, "data": None},
                 healthcheck={"test": ["CMD", "python", "-c", "..."]},
+                logging=_rotated_logs(),
             ),
             "caddy": _hardened(
                 image="kanakku/caddy-web:dev",
@@ -92,6 +100,7 @@ def valid_config() -> dict[str, Any]:
                 ],
                 networks={"edge": None, "app": None},
                 healthcheck={"test": ["CMD", "wget", "..."]},
+                logging=_rotated_logs(),
             ),
         },
     }
@@ -219,7 +228,10 @@ def test_policy_rejects_service_on_the_default_network():
     config = valid_config()
     config["networks"]["default"] = {"name": "kanakku-prod_default", "ipam": {}}
     config["services"]["web-dev"] = _hardened(
-        image=f"node:24@{DIGEST}", user="1000:1000", networks={"default": None}
+        image=f"node:24@{DIGEST}",
+        user="1000:1000",
+        networks={"default": None},
+        logging=_rotated_logs(),
     )
 
     assert _about(policy.check_policy(config), "web-dev", "default")
@@ -358,6 +370,136 @@ def test_policy_rejects_missing_required_service():
     del config["services"]["caddy"]
 
     assert _about(policy.check_policy(config), "caddy", "health")
+
+
+# --- Rule 9: json-file logs with rotation ---
+
+SERVICES = ["postgres", "migrate", "api", "caddy"]
+
+
+def _only_violation(violations: list[str], service: str, *words: str) -> None:
+    """Assert that the one and only violation names `service` and has every word."""
+    assert len(violations) == 1, violations
+    assert _about(violations, service, *words), violations
+
+
+@pytest.mark.parametrize("service", SERVICES)
+@pytest.mark.parametrize("shape", ["absent", "empty"])
+def test_policy_rejects_missing_logging(service, shape):
+    config = valid_config()
+    if shape == "absent":
+        del config["services"][service]["logging"]
+    else:
+        config["services"][service]["logging"] = {}
+
+    _only_violation(policy.check_policy(config), service, "logging", "json-file")
+
+
+def test_policy_rejects_missing_logging_on_a_service_outside_the_four():
+    """The rule covers every service, such as web-dev, not only the health-checked."""
+    config = valid_config()
+    config["services"]["web-dev"] = _hardened(
+        image=f"node:24@{DIGEST}", user="1000:1000", networks={"app": None}
+    )
+
+    _only_violation(policy.check_policy(config), "web-dev", "logging")
+
+
+@pytest.mark.parametrize("service", SERVICES)
+def test_policy_rejects_logging_without_max_size(service):
+    config = valid_config()
+    del config["services"][service]["logging"]["options"]["max-size"]
+
+    _only_violation(policy.check_policy(config), service, "logging", "max-size")
+
+
+@pytest.mark.parametrize("service", SERVICES)
+def test_policy_rejects_logging_without_max_file(service):
+    config = valid_config()
+    del config["services"][service]["logging"]["options"]["max-file"]
+
+    _only_violation(policy.check_policy(config), service, "logging", "max-file")
+
+
+def test_policy_rejects_logging_without_options():
+    config = valid_config()
+    del config["services"]["api"]["logging"]["options"]
+
+    violations = policy.check_policy(config)
+
+    _only_violation(violations, "api", "logging", "max-size", "max-file")
+
+
+@pytest.mark.parametrize("service", SERVICES)
+def test_policy_rejects_logging_driver_none(service):
+    """Driver none turns the logs off, so nothing is kept and nothing can be read."""
+    config = valid_config()
+    config["services"][service]["logging"]["driver"] = "none"
+
+    _only_violation(policy.check_policy(config), service, "logging", "none")
+
+
+@pytest.mark.parametrize("driver", ["local", "journald", "syslog", ""])
+def test_policy_rejects_a_logging_driver_that_is_not_json_file(driver):
+    config = valid_config()
+    config["services"]["caddy"]["logging"]["driver"] = driver
+
+    _only_violation(policy.check_policy(config), "caddy", "logging", "json-file")
+
+
+def test_policy_rejects_logging_with_options_but_no_driver():
+    """Without a driver, Docker uses the daemon default, which may not rotate."""
+    config = valid_config()
+    del config["services"]["api"]["logging"]["driver"]
+
+    _only_violation(policy.check_policy(config), "api", "logging", "driver")
+
+
+@pytest.mark.parametrize("service", SERVICES)
+@pytest.mark.parametrize(
+    "size", ["0m", "00m", "01m", "ten", "10", "", "10x", "-1m", "1.5m", "m", "10m\n"]
+)
+def test_policy_rejects_invalid_max_size(service, size):
+    config = valid_config()
+    config["services"][service]["logging"]["options"]["max-size"] = size
+
+    _only_violation(policy.check_policy(config), service, "max-size", repr(size))
+
+
+@pytest.mark.parametrize("size", ["1k", "100K", "10m", "10M", "512m", "1g", "2G"])
+def test_policy_accepts_any_size_with_a_k_m_or_g_unit(size):
+    config = valid_config()
+    config["services"]["api"]["logging"]["options"]["max-size"] = size
+
+    assert policy.check_policy(config) == []
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "ten", "", "1.5", "3 ", "03x"])
+def test_policy_rejects_invalid_max_file(count):
+    config = valid_config()
+    config["services"]["postgres"]["logging"]["options"]["max-file"] = count
+
+    _only_violation(policy.check_policy(config), "postgres", "max-file", repr(count))
+
+
+@pytest.mark.parametrize("count", ["1", "3", "10", "07"])
+def test_policy_accepts_any_max_file_of_one_or_more(count):
+    config = valid_config()
+    config["services"]["api"]["logging"]["options"]["max-file"] = count
+
+    assert policy.check_policy(config) == []
+
+
+def test_policy_names_every_logging_problem_of_a_service_in_one_violation():
+    config = valid_config()
+    config["services"]["api"]["logging"] = {
+        "driver": "none",
+        "options": {"max-size": "ten"},
+    }
+
+    violations = policy.check_policy(config)
+
+    _only_violation(violations, "api", "none", "max-size", "max-file")
 
 
 # --- main ---
