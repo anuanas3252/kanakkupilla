@@ -65,7 +65,7 @@ Every change follows these rules. Rule IDs are permanent: they are never renumbe
 |--------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
 | SR-06  | No runtime role gets `UPDATE` or `DELETE` on `ledger.postings`, `ledger.journal_lines`, `ledger.label_history`, or `audit.events`. Any grant change needs an ADR (LED-04, AUD-02). | Role privilege tests (IT-20) |
 | SR-07  | SQL uses bound parameters only. Dynamic identifiers come from allowlists in code. No f-string, `%`, or `+` SQL building.     | Bandit and ruff rules, review           |
-| SR-08  | Every `SECURITY DEFINER` function sets `search_path` (with `pg_temp` last), validates every argument, is owned by `kanakku_migrator`, and is not executable by `PUBLIC`. It runs with RLS off, so it also compares `owner_id` with `app.owner_id` itself (ARCHITECTURE 7.8). | Migration lint test, review             |
+| SR-08  | Every `SECURITY DEFINER` function sets `search_path` (with `pg_temp` last), validates every argument, is owned by `kanakku_migrator`, and is not executable by `PUBLIC`. It runs with RLS off, so it also decides owner scope itself: it raises `42501` when an owner argument differs from `app.owner_id`, or it returns only the scoped owner's rows (ARCHITECTURE 7.8). | Migration lint test, review             |
 | SR-09  | No runtime role is a superuser, a table owner, or `BYPASSRLS`. Only `kanakku_migrator` and `kanakku_backup` bypass RLS (CMP-05). | Role attribute test                  |
 
 ### 3.3 Secrets and cryptography

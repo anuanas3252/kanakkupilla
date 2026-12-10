@@ -9,7 +9,7 @@
 
 ## Context
 
-Sign-in reads the owner's credentials (`identity.signin_lookup`). It checks the password and the second factor in the API, where Argon2 takes about half a second and no lock is held. Only then does it call `identity.open_session`. Migration 0003 re-checked only the TOTP step (or that the recovery code was unused) at that point. Step-up has the same shape: it reads the credentials, checks them outside any transaction, then writes `step_up_at`.
+Sign-in reads the owner's credentials (`identity.signin_lookup`). It checks the password and the second factor in the API, where Argon2 takes a noticeable time and no lock is held. Only then does it call `identity.open_session`. Migration 0003 re-checked only the TOTP step (or that the recovery code was unused) at that point. Step-up has the same shape: it reads the credentials, checks them outside any transaction, then writes `step_up_at`.
 
 A sign-in or step-up that straddled a credential change (new password, new recovery codes, or a new TOTP secret) could therefore succeed with the old credentials after the change had committed and revoked the other sessions. The attacker needs the old password and a valid second factor, but the new session would survive the "revoke other sessions" that SEC-05 promises. It surfaced while building sign-in (Task 18), and the controller made the fix required.
 
@@ -31,7 +31,7 @@ A sign-in or step-up that straddled a credential change (new password, new recov
 
 | Option | Why not |
 |--------|---------|
-| Hold the owner row lock while Argon2 runs | A row lock for about half a second per attempt lets a guesser block credential changes, and holds a pooled connection for the whole check. |
+| Hold the owner row lock while Argon2 runs | A row lock for the whole Argon2 check of every attempt lets a guesser block credential changes, and holds a pooled connection for the whole check. |
 | Verify the password again inside `open_session` | Argon2 runs in the API, not in the database. |
 | Compare the password hash and the TOTP ciphertext instead of a number | It passes secrets as arguments, needs one argument for each credential, and misses recovery-code changes, which live in another table. One number covers every change. |
 | Compare `sessions.created_at` with a "credentials changed at" time | It needs a second column and a clock comparison. It also does not stop the side effects of the late sign-in (a burnt TOTP step or recovery code). |

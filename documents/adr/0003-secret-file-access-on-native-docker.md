@@ -2,14 +2,14 @@
 
 | **Item** | **Value**                                                                  |
 |----------|----------------------------------------------------------------------------|
-| Status   | Accepted                                                                   |
+| Status   | Accepted. Replaces the `0600` rule of the approved ARCHITECTURE 11.5, because a `0600` file is unreadable in a container on a native Docker Engine. |
 | Date     | 11 December 2026                                                           |
 | Decided  | The architect, during M0 (AD-36). The owner can override it.               |
 | Rules    | SR-10 (secrets as files), SR-30 (non-root, no capabilities), CMP-04        |
 
 ## Context
 
-ARCHITECTURE 11.5 first said that secret files are mode `0600`. Compose mounts a file secret into a container as it is on the host: the same owner, group and mode. Compose ignores the `uid`, `gid` and `mode` options of a file secret. On a native Docker Engine (a Linux host, and CI), a container user reads the file only if the ordinary permission bits allow it. The API runs as uid 10001, `postgres` as uid 999, and the files belong to the host user. So a `0600` file is unreadable in every container.
+ARCHITECTURE 11.5, as the owner approved it, said that secret files are mode `0600`. This ADR replaces that rule. Compose mounts a file secret into a container as it is on the host: the same owner, group and mode. Compose ignores the `uid`, `gid` and `mode` options of a file secret. On a native Docker Engine (a Linux host, and CI), a container user reads the file only if the ordinary permission bits allow it. The API runs as uid 10001, `postgres` as uid 999, and the files belong to the host user. So a `0600` file is unreadable in every container.
 
 Docker Desktop hides this. Its file sharing shows every file as owned by the reader, so a stack that works there fails on a native engine. The first M0 build had only been seen working on Docker Desktop.
 
