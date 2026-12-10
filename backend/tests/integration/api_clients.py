@@ -38,16 +38,29 @@ def totp_code(owner: SeededOwner, clock: Clock) -> str:
 
 @contextmanager
 def open_api_client(
-    settings: Settings, clock: Clock, *, extra_routers: Sequence[APIRouter] = ()
+    settings: Settings,
+    clock: Clock,
+    *,
+    extra_routers: Sequence[APIRouter] = (),
+    raise_server_exceptions: bool = True,
 ) -> Iterator[TestClient]:
     """A client of `build_app(settings, clock=clock, extra_routers=...)`.
+
+    By default an exception that escapes a route reaches the test, as with any
+    `TestClient`. With `raise_server_exceptions=False` the client returns the 500
+    response the app sends, which is what a browser would see.
 
     The app's logging set-up is undone and its engine disposed afterwards.
     """
     with preserved_logging():
         app = build_app(settings, clock=clock, extra_routers=extra_routers)
         try:
-            with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as client:
+            with TestClient(
+                app,
+                base_url=ORIGIN,
+                headers={"Origin": ORIGIN},
+                raise_server_exceptions=raise_server_exceptions,
+            ) as client:
                 yield client
         finally:
             app.state.engine.dispose()
