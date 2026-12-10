@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository state
 
-Kanakkupilla is a single-user personal finance web app. It covers a multi-currency double-entry ledger, planning, loans, remittances, documents, and AI-assisted questions and capture. **No code exists yet.** The design lives in `documents/`:
+Kanakkupilla is a single-user personal finance web app. It covers a multi-currency double-entry ledger, planning, loans, remittances, documents, and AI-assisted questions and capture. **M0 (foundation) is built on branch `m0-foundation`:** the backend skeleton (kernel, platform, database roles, forced RLS, migrations 0001 to 0004), the `identity` module (sign-in with TOTP, sessions, step-up, credential changes, admin CLI), the web app shell and sign-in page, the Compose stack (`postgres`, `migrate`, `api`, `caddy`), and the CI gates. **M1 onward is not started.** The design lives in `documents/`:
 
 | Document | Read it when |
 |---|---|
@@ -28,16 +28,22 @@ Run everything from the repository root with `make`. Run `make help` for the lis
 |---|---|
 | `make check-gitignore` | The ignore rules cover secrets and build output only |
 | `make lint` | ruff (backend and `infra/scripts`), ESLint, and the raw-colour check |
+| `make lint-infra` | The Compose policy check (SR-30) on the production and development configs |
 | `make typecheck` | mypy strict (backend, its tests, `infra/scripts`) and `tsc` |
 | `make boundaries` | import-linter contracts and `tests/architecture` |
 | `make test-unit` | Backend unit and tooling tests (parallel), then web unit tests |
 | `make test-property` | Hypothesis tests in `tests/property` (exit 5, no tests, is accepted) |
+| `make test-contract` | The OpenAPI snapshot test, then `make gen-client` must change nothing in `packages/api-client` |
+| `make gen-client` | Exports the OpenAPI document and regenerates the web client in `packages/api-client` |
 | `make test-int` | Fresh `kanakku-test` stack on `127.0.0.1:55432`, integration tests with `TEST_INT_WORKERS` (default 2), then the stack is always removed |
 | `make test-stack-up`, `make test-stack-down` | The `kanakku-test` stack alone. Do not use them while another run uses the stack |
 | `make test-at ID=AT-07` | One acceptance scenario: `pytest --at AT-07` and `playwright test --grep @AT-07`. Either side may find no tests |
 | `make test-ai`, `make test-recovery`, `make test-perf` | `tests/ai_eval`, `tests/recovery`, `tests/perf` (exit 5 is accepted until they have tests) |
 | `make setup-secrets ENV=<dev\|test\|prod>` | Creates the missing secret files in `infra/secrets/<env>` and never overwrites |
-| `make build` | Builds `kanakku/api` and `kanakku/caddy-web`, then checks them |
+| `make build` | Builds `kanakku/api` and `kanakku/caddy-web`, then checks them. The stacks never pull these images (AD-37) |
+| `make up`, `make dev`, `make down` | Start the production stack (`kanakku-prod`), start the development stack (`kanakku-dev`), and stop both without removing a volume. `up` and `dev` check the secret file access first |
+| `make migrate` | Runs the migrations of the production stack once, as `kanakku_migrator` |
+| `make create-owner LOGIN=<name>`, `make maintenance-on`, `make maintenance-off` | The admin CLI, run in the `migrate` service of the production stack. `create-owner` shows the TOTP secret and recovery codes once |
 | `make scan` | Builds the images, then runs the dependency, static, secret, image, and licence scans (needs `gitleaks` and `trivy`) |
 | `make check-design-bundle` | Builds the web app for production and fails if `data-design-guide` is in the bundle (DS-20) |
 | `make check-style-injection` | Builds the web app for production and fails if the bundle can add a `<style>` element at runtime, which the CSP blocks (SR-24, ADR 0001) |
