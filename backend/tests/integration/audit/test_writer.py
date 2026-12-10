@@ -24,9 +24,14 @@ from kanakku.platform.telemetry.correlation import (
 )
 from tests.factories.principals import principal_for_tests
 from tests.integration.db.guards import find_tables_without_forced_rls
-from tests.integration.harness import MIGRATOR, sqlstate_of
+from tests.integration.harness import (
+    API_STATEMENT_TIMEOUT_MS,
+    MIGRATOR,
+    sqlstate_of,
+)
 
-API_TIMEOUT_MS = 5000
+# Any positive timeout; the CLI's own value belongs to Task 16.
+CLI_STATEMENT_TIMEOUT_MS = 30_000
 ROWS = text(
     "select id, owner_id, actor, action, object_type, object_id, result,"
     " correlation_id, details, occurred_at"
@@ -185,7 +190,9 @@ def test_write_audit_returns_a_new_id_each_time(api_uow, migrator_engine, owners
 
 def test_write_audit_requires_owner(api_engine, migrator_engine):
     # Ruling T12: no owner and no owner_id is a ValueError, raised before any SQL.
-    with UnitOfWork(api_engine, None, statement_timeout_ms=API_TIMEOUT_MS) as u:
+    with UnitOfWork(
+        api_engine, None, statement_timeout_ms=API_STATEMENT_TIMEOUT_MS
+    ) as u:
         with pytest.raises(ValueError, match="owner"):
             write_audit(u, action="cli.maintenance_changed", actor="cli")
         # No statement failed, so the transaction still works and can commit.
@@ -214,7 +221,9 @@ def test_audit_row_rolls_back_with_its_command(
 
 def test_cli_writes_for_an_owner_without_a_principal(migrator_engine, owners):
     # The admin CLI connects as the migrator (BYPASSRLS) and names the owner itself.
-    with UnitOfWork(migrator_engine, None, statement_timeout_ms=API_TIMEOUT_MS) as u:
+    with UnitOfWork(
+        migrator_engine, None, statement_timeout_ms=CLI_STATEMENT_TIMEOUT_MS
+    ) as u:
         write_audit(
             u,
             action="cli.maintenance_changed",
