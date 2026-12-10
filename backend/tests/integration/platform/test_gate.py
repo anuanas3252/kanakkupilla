@@ -69,7 +69,8 @@ ORIGIN_MISMATCH = {
 OPEN_SESSION = text(
     "SELECT identity.open_session(:session_id, :owner_id, :token_hash, :at,"
     " CAST(:absolute_expires_at AS timestamptz), :totp_step, :recovery_code_id,"
-    " :user_agent_class, :attempt_id, :login_hash, :audit_id, :correlation_id)"
+    " :user_agent_class, :attempt_id, :login_hash, :audit_id, :correlation_id,"
+    " :expected_version)"
 )
 SESSION_ROW = text("SELECT last_seen_at FROM identity.sessions WHERE id = :id")
 SET_STEP_UP = text("UPDATE identity.sessions SET step_up_at = :at WHERE id = :id")
@@ -127,6 +128,8 @@ def open_session(
         "login_hash": LOGIN_HASH,
         "audit_id": new_id(),
         "correlation_id": str(new_id()),
+        # No test here changes a credential, so the owner keeps its first version.
+        "expected_version": 1,
     }
     with api_uow(None) as unit:
         unit.session.execute(OPEN_SESSION, params)

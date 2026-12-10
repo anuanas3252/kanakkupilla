@@ -50,7 +50,7 @@ from tests.integration.api_clients import (
     open_api_client,
     totp_code,
 )
-from tests.integration.harness import API_STATEMENT_TIMEOUT_MS
+from tests.integration.harness import API_STATEMENT_TIMEOUT_MS, give_up_on_locks
 
 SESSION = "/api/v1/auth/session"
 SIGN_OUT = "/api/v1/auth/sign-out"
@@ -231,21 +231,25 @@ def open_extra_session(
     and its token. `step` must be above the owner's last TOTP step."""
     token = new_session_token()
     session_id = new_id()
-    opening = SessionOpening(
-        session_id=session_id,
-        owner_id=owner.owner_id,
-        token_hash=hash_session_token(token),
-        at=at,
-        absolute_expires_at=at + absolute,
-        totp_step=step,
-        recovery_code_id=None,
-        user_agent_class="desktop",
-        attempt_id=new_id(),
-        login_hash=fingerprint(owner.login),
-        audit_id=new_id(),
-        correlation_id=str(new_id()),
-    )
     with uow(None) as unit:
+        # The credential version, read the way sign-in reads it.
+        found = repository.signin_lookup(unit, owner.login)
+        assert found is not None
+        opening = SessionOpening(
+            session_id=session_id,
+            owner_id=owner.owner_id,
+            token_hash=hash_session_token(token),
+            at=at,
+            absolute_expires_at=at + absolute,
+            totp_step=step,
+            recovery_code_id=None,
+            user_agent_class="desktop",
+            attempt_id=new_id(),
+            login_hash=fingerprint(owner.login),
+            audit_id=new_id(),
+            correlation_id=str(new_id()),
+            expected_version=found.version,
+        )
         repository.open_session(unit, opening)
         unit.commit()
     return session_id, token
@@ -271,9 +275,11 @@ def step_writes(monkeypatch) -> list[int]:
     calls: list[int] = []
     real = repository.advance_totp_step
 
-    def spy(unit, *, owner_id, step):
+    def spy(unit, *, owner_id, step, expected_version):
         calls.append(step)
-        return real(unit, owner_id=owner_id, step=step)
+        return real(
+            unit, owner_id=owner_id, step=step, expected_version=expected_version
+        )
 
     monkeypatch.setattr(repository, "advance_totp_step", spy)
     return calls
@@ -784,7 +790,7 @@ def test_the_session_queries_carry_their_own_owner_predicate(
             is False
         )
         assert repository.advance_totp_step(
-            unit, owner_id=owner_a.owner_id, step=SEED_STEP + 5
+            unit, owner_id=owner_a.owner_id, step=SEED_STEP + 5, expected_version=1
         )
         count = repository.revoke_sessions(
             unit, owner_id=owner_a.owner_id, at=clock.now(), keep=None
@@ -1098,6 +1104,57 @@ def test_a_replay_that_only_the_database_sees_is_the_same_failure(
     *_, attempt = rows(migrator_engine, ATTEMPT_ROWS)
     assert attempt.reason == "stepup_failed"
     assert rows(migrator_engine, SESSION_ROWS)[0].step_up_at is None
+    assert [a.result for a in audit_of(migrator_engine, "auth.step_up")] == ["failure"]
+
+
+def test_a_step_up_passes_the_credential_version_it_checked(
+    signed_in, clock, migrator_engine, monkeypatch
+):
+    # An owner whose credentials changed several times: the step-up writes only if it
+    # hands the write the version it read with the credentials.
+    with migrator_engine.begin() as conn:
+        conn.execute(text("UPDATE identity.owners SET version = 5"))
+    versions: list[int] = []
+    real = repository.advance_totp_step
+
+    def spy(unit, *, owner_id, step, expected_version):
+        versions.append(expected_version)
+        return real(
+            unit, owner_id=owner_id, step=step, expected_version=expected_version
+        )
+
+    monkeypatch.setattr(repository, "advance_totp_step", spy)
+    clock.advance(TOTP_STEP)
+    assert step_up(signed_in, signed_in.owner, clock).status_code == 204
+    assert versions == [5]
+
+
+def test_a_step_up_that_straddles_a_credential_change_fails(
+    signed_in, clock, migrator_engine, monkeypatch
+):
+    # The step-up checked the password and code, then a credential change committed
+    # before its write. The step is fresh, so only the version guard of the write
+    # refuses it: the same failure as a wrong code.
+    real = repository.advance_totp_step
+
+    def change_then_write(unit, *, owner_id, step, expected_version):
+        with migrator_engine.begin() as conn:
+            give_up_on_locks(conn)
+            conn.execute(text("UPDATE identity.owners SET version = version + 1"))
+        return real(
+            unit, owner_id=owner_id, step=step, expected_version=expected_version
+        )
+
+    monkeypatch.setattr(repository, "advance_totp_step", change_then_write)
+    clock.advance(TOTP_STEP)
+    response = step_up(signed_in, signed_in.owner, clock)
+    assert response.status_code == 401
+    assert problem(response) == SIGN_IN_FAILED
+    *_, attempt = rows(migrator_engine, ATTEMPT_ROWS)
+    assert attempt.reason == "stepup_failed"
+    assert rows(migrator_engine, SESSION_ROWS)[0].step_up_at is None
+    # The step stays unused: the refused write changed nothing.
+    assert rows(migrator_engine, TOTP_LAST_STEP) == [(current_step(clock) - 1,)]
     assert [a.result for a in audit_of(migrator_engine, "auth.step_up")] == ["failure"]
 
 

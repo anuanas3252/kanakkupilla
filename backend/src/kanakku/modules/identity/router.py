@@ -7,12 +7,15 @@ route nested under another prefix would not match it (the gate then fails closed
 `PUBLIC_ROUTES`, so the gate checks only its `Origin` and maintenance mode. Every other
 route here needs a session, and an unsafe one needs the CSRF token as well; only
 `POST /api/v1/auth/sign-out` also works in maintenance mode (`MAINTENANCE_EXEMPT`).
+The credential changes also need a step-up in the last 5 minutes (`require_step_up`,
+which gives 401 `step_up_required` otherwise; SR-32).
 
 Every route names its `operation_id`, which the generated web client uses.
 """
 
 from datetime import timedelta
 from typing import Annotated, Final
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -20,15 +23,19 @@ from kanakku.kernel.errors import Unauthenticated
 from kanakku.modules.identity import commands, queries
 from kanakku.modules.identity.deps import IdentityDeps, get_identity_deps
 from kanakku.modules.identity.public.schemas import (
+    PasswordChangeRequest,
+    RecoveryCodesView,
     RevokeAllRequest,
     SessionList,
     SessionView,
     SignInRequest,
     StepUpRequest,
+    TotpConfirmRequest,
+    TotpEnrolmentView,
 )
 from kanakku.platform.security.principal import Principal
 from kanakku.platform.security.session import SESSION_COOKIE
-from kanakku.platform.web.dependencies import current_principal
+from kanakku.platform.web.dependencies import current_principal, require_step_up
 
 _ONE_SECOND: Final = timedelta(seconds=1)
 # The header that expires the session cookie. A browser accepts a `__Host-` cookie, even
@@ -155,3 +162,69 @@ def step_up(
     calls block.
     """
     commands.step_up(deps, principal, body)
+
+
+# --- Credential changes: step-up required ---------------------------------------------
+
+
+@router.post("/password", operation_id="changePassword", status_code=204)
+def change_password(
+    body: PasswordChangeRequest,
+    principal: Annotated[Principal, Depends(require_step_up)],
+    deps: Annotated[IdentityDeps, Depends(get_identity_deps)],
+) -> None:
+    """Replace the password. Every other session ends; this one goes on.
+
+    The new password is 12 to 1,024 characters after NFKC (422 `too_short` or
+    `too_long` at `new_password` otherwise). A plain `def`: Argon2 blocks.
+    """
+    commands.change_password(deps, principal, body)
+
+
+@router.post("/recovery-codes", operation_id="regenerateRecoveryCodes")
+def regenerate_recovery_codes(
+    response: Response,
+    principal: Annotated[Principal, Depends(require_step_up)],
+    deps: Annotated[IdentityDeps, Depends(get_identity_deps)],
+) -> RecoveryCodesView:
+    """Replace every recovery code with 10 new ones, shown in this response only.
+
+    Every other session ends; this one goes on. A plain `def`: Argon2 blocks.
+    """
+    # The body holds the codes: no cache may keep it.
+    response.headers["Cache-Control"] = "no-store"
+    return commands.regenerate_recovery_codes(deps, principal)
+
+
+@router.post("/totp/enrolments", operation_id="startTotpEnrolment", status_code=201)
+def start_totp_enrolment(
+    response: Response,
+    principal: Annotated[Principal, Depends(require_step_up)],
+    deps: Annotated[IdentityDeps, Depends(get_identity_deps)],
+) -> TotpEnrolmentView:
+    """Start a TOTP re-enrolment: a new secret, shown in this response only, that a
+    code must confirm within 10 minutes. Nothing changes until then."""
+    # The body holds the secret: no cache may keep it.
+    response.headers["Cache-Control"] = "no-store"
+    return commands.start_totp_enrolment(deps, principal)
+
+
+@router.post(
+    "/totp/enrolments/{enrolment_id}/confirm",
+    operation_id="confirmTotpEnrolment",
+    status_code=204,
+)
+def confirm_totp_enrolment(
+    enrolment_id: UUID,
+    body: TotpConfirmRequest,
+    principal: Annotated[Principal, Depends(require_step_up)],
+    deps: Annotated[IdentityDeps, Depends(get_identity_deps)],
+) -> None:
+    """Confirm a TOTP re-enrolment with a current code of the new secret.
+
+    The new secret replaces the old one, and every other session ends. An unknown
+    enrolment is 404 and an expired one 409 `enrolment_expired`. A wrong code is the
+    same 401 `Sign-in failed.` as a failed step-up and counts for the same throttle
+    (429 with `Retry-After`); the enrolment stays pending.
+    """
+    commands.confirm_totp_enrolment(deps, principal, enrolment_id, body)

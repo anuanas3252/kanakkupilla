@@ -14,14 +14,17 @@ from kanakku.kernel.errors import RateLimited, Unauthenticated
 SIGN_IN_FAILED: Final = "Sign-in failed."
 TOO_MANY_ATTEMPTS: Final = "Too many failed attempts. Try again later."
 
-# The SQLSTATEs with which `identity.open_session` refuses a sign-in (migration 0003).
+# The SQLSTATEs with which `identity.open_session` refuses a sign-in (migrations 0003
+# and 0004).
 TOTP_REPLAY: Final = "KP001"
 RECOVERY_CODE_USED: Final = "KP002"
+CREDENTIALS_CHANGED: Final = "KP003"
 
 
 class SignInRefused(Exception):
     """`identity.open_session` refused the sign-in: the TOTP step was already used
-    (KP001) or the recovery code was already burnt (KP002).
+    (KP001), the recovery code was already burnt (KP002), or a credential change
+    committed after sign-in read the credentials it checked (KP003).
 
     The repository raises it; the sign-in command records the failure and raises
     `sign_in_failed()`. It never reaches a client as itself.

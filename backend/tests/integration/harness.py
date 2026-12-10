@@ -225,6 +225,20 @@ def create_worker_database(admin: URL, database: str) -> None:
     apply_database_acl(admin, database)
 
 
+def give_up_on_locks(conn: Connection) -> None:
+    """Make the open transaction of `conn` fail on a lock wait instead of hanging.
+
+    A test seam that writes as the migrator from inside a request, while the request's
+    own transaction is open, calls it first: if the code under test regresses and holds
+    the row the seam writes, PostgreSQL cannot see that the two wait for each other
+    (the wait passes through Python), and the run would hang. Run it in a transaction.
+    """
+    conn.execute(
+        text("SELECT set_config('lock_timeout', :timeout, true)"),
+        {"timeout": _LOCK_TIMEOUT},
+    )
+
+
 def reset_database(conn: Connection) -> None:
     """Empty every table in the module schemas and turn maintenance mode off.
 
