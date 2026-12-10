@@ -14,5 +14,8 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
     // Playwright specs live in e2e/ and run only through `make test-e2e`.
     exclude: ["e2e/**", "node_modules/**"],
+    // The ESLint rule tests lint snippets with a typed program (typescript-eslint). One lint takes
+    // 1 to 5 seconds on a busy host, so the 5 second default made them fail under load.
+    testTimeout: 30_000,
   },
 });
