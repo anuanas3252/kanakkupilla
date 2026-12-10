@@ -1,4 +1,4 @@
-"""Fail if a shipped Python or npm package has an AGPL licence (SR-29).
+"""Fail if a shipped Python or npm package has an AGPL or an unknown licence (SR-29).
 
 Usage: python3 infra/scripts/check_licenses.py --pip FILE --pnpm FILE
 
@@ -6,7 +6,10 @@ FILE holds the JSON that `pip-licenses --from=mixed --format=json` and
 `pnpm -r licenses list --prod --json` print. The check fails closed: an empty
 report, a report that is not JSON, one of an unexpected shape and a missing file
 all give exit status 1, so a tool that failed or printed nothing can never pass
-as a clean licence list. Standard library only.
+as a clean licence list. A package whose licence is unknown (UNKNOWN, Unknown, an
+empty or missing licence) also fails, because it could be AGPL without saying so.
+There is no allowlist: an exemption would need a reviewed per-package entry.
+Standard library only.
 """
 
 import argparse
@@ -19,6 +22,9 @@ from pathlib import Path
 # Matches AGPL-3.0, "AGPLv3+" and "GNU Affero General Public License".
 # LGPL and GPL do not match.
 AGPL = re.compile(r"agpl|affero", re.IGNORECASE)
+# pip-licenses prints UNKNOWN and pnpm groups packages under Unknown. A blank licence is
+# unknown too, and `_problem` tests for it.
+UNKNOWN = re.compile(r"\bunknown\b", re.IGNORECASE)
 
 
 class LicenceReportError(Exception):
@@ -45,9 +51,15 @@ def _pip_packages(text: str) -> list[tuple[str, str]]:
         if not isinstance(entry, dict):
             raise LicenceReportError(f"{tool} entry is not an object: {entry!r}")
         name, licence = entry.get("Name"), entry.get("License")
-        if not isinstance(name, str) or not isinstance(licence, str):
-            raise LicenceReportError(f"{tool} entry has no Name or License: {entry!r}")
-        packages.append((f"{name} {entry.get('Version', '')}".strip(), licence))
+        if not isinstance(name, str):
+            raise LicenceReportError(f"{tool} entry has no Name: {entry!r}")
+        # A missing or null licence is an unknown licence, and it is reported by name.
+        packages.append(
+            (
+                f"{name} {entry.get('Version', '')}".strip(),
+                licence if isinstance(licence, str) else "",
+            )
+        )
     return packages
 
 
@@ -73,31 +85,40 @@ def _pnpm_packages(text: str) -> list[tuple[str, str]]:
             versions = entry.get("versions")
             suffix = ",".join(versions) if isinstance(versions, list) else ""
             licence = entry.get("license")
-            # The group key and the entry can differ, so test both.
-            text_to_test = f"{group} {licence if isinstance(licence, str) else ''}"
+            if isinstance(licence, str) and not licence.strip():
+                # A blank licence on the entry is unknown, whatever its group says.
+                text_to_test = ""
+            else:
+                # The group key and the entry can differ, so test both.
+                text_to_test = f"{group} {licence if isinstance(licence, str) else ''}"
             packages.append((f"{entry['name']} {suffix}".strip(), text_to_test.strip()))
     if not packages:
         raise LicenceReportError(f"{tool} listed no packages")
     return packages
 
 
+def _problem(licence: str) -> str | None:
+    """Return why a licence text cannot ship, or None if it can."""
+    if not licence.strip() or UNKNOWN.search(licence):
+        return "licence unknown"
+    if AGPL.search(licence):
+        return "AGPL"
+    return None
+
+
 def _scan(pip_text: str, pnpm_text: str) -> tuple[list[str], int, int]:
     pip_packages = _pip_packages(pip_text)
     pnpm_packages = _pnpm_packages(pnpm_text)
-    findings = [
-        f"{name} (Python): {licence}"
-        for name, licence in pip_packages
-        if AGPL.search(licence)
-    ] + [
-        f"{name} (npm): {licence}"
-        for name, licence in pnpm_packages
-        if AGPL.search(licence)
-    ]
+    findings: list[str] = []
+    for kind, packages in (("Python", pip_packages), ("npm", pnpm_packages)):
+        for name, licence in packages:
+            if (problem := _problem(licence)) is not None:
+                findings.append(f"{name} ({kind}): {problem}: {licence!r}")
     return findings, len(pip_packages), len(pnpm_packages)
 
 
-def find_agpl(pip_json: str, pnpm_json: str) -> list[str]:
-    """Return one message per AGPL package.
+def find_licence_problems(pip_json: str, pnpm_json: str) -> list[str]:
+    """Return one message per package that is AGPL or has an unknown licence.
 
     Raise LicenceReportError for a report that is empty or unusable.
     """
@@ -115,7 +136,7 @@ def _read(path: Path, tool: str) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Fail on AGPL licences in shipped packages."
+        description="Fail on AGPL or unknown licences in shipped packages."
     )
     parser.add_argument(
         "--pip", type=Path, required=True, help="pip-licenses JSON report"
@@ -134,14 +155,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if findings:
         sys.stderr.write(
-            "licence check failed: AGPL packages are not allowed (SR-29)\n"
+            "licence check failed: AGPL and unknown licences are not allowed (SR-29)\n"
         )
         for finding in findings:
             sys.stderr.write(f"  {finding}\n")
         return 1
     sys.stdout.write(
         f"licence check passed: {python_count} Python and {npm_count} npm "
-        "packages, no AGPL\n"
+        "packages, none AGPL, none unknown\n"
     )
     return 0
 
