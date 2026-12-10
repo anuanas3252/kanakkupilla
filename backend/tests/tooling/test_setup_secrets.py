@@ -1,6 +1,13 @@
-"""Tests for infra/scripts/setup_secrets.py, run in-process via main() (ruling T8)."""
+"""Tests for infra/scripts/setup_secrets.py, run in-process via main() (ruling T8).
+
+The files are mode 0640, not 0600 (ruling T30): on a native Docker Engine a file
+secret keeps its host owner and mode inside the container, and the api and migrate
+containers read it through the group (compose `group_add`). The directory stays 0700.
+"""
 
 import base64
+import errno
+import os
 import re
 import stat
 from pathlib import Path
@@ -32,14 +39,14 @@ def _contents(directory: Path) -> dict[str, str]:
     return {path.name: path.read_text(encoding="ascii") for path in directory.iterdir()}
 
 
-def test_creates_all_files_with_mode_0600(tmp_path):
+def test_creates_all_files_with_mode_0640(tmp_path):
     assert _run(tmp_path) == 0
 
     env_dir = tmp_path / "test"
     assert _mode(env_dir) == 0o700
     assert {path.name for path in env_dir.iterdir()} == EXPECTED_FILES
     for path in env_dir.iterdir():
-        assert _mode(path) == 0o600, path.name
+        assert _mode(path) == 0o640, path.name
 
 
 def test_prints_only_the_names_it_created(tmp_path, capsys):
@@ -83,7 +90,7 @@ def test_second_run_creates_only_missing_files(tmp_path, capsys):
     assert capsys.readouterr().out.splitlines() == ["pg_kanakku_api_password"]
     assert {name: after[name] for name in before} == before
     assert PASSWORD.fullmatch(after["pg_kanakku_api_password"])
-    assert _mode(env_dir / "pg_kanakku_api_password") == 0o600
+    assert _mode(env_dir / "pg_kanakku_api_password") == 0o640
 
 
 def test_existing_directory_is_tightened_to_0700(tmp_path):
@@ -94,6 +101,80 @@ def test_existing_directory_is_tightened_to_0700(tmp_path):
     _run(tmp_path)
 
     assert _mode(env_dir) == 0o700
+
+
+@pytest.mark.parametrize("old_mode", [0o600, 0o644, 0o400])
+def test_second_run_sets_the_mode_of_existing_files(tmp_path, capsys, old_mode):
+    """Secrets made by an earlier version keep their value and get mode 0640."""
+    _run(tmp_path)
+    env_dir = tmp_path / "test"
+    for path in env_dir.iterdir():
+        path.chmod(old_mode)
+    before = _contents(env_dir)
+    capsys.readouterr()
+
+    assert _run(tmp_path) == 0
+
+    assert _contents(env_dir) == before
+    assert {path.name: _mode(path) for path in env_dir.iterdir()} == dict.fromkeys(
+        EXPECTED_FILES, 0o640
+    )
+    assert capsys.readouterr().out == ""
+
+
+def test_refuses_a_symlinked_environment_directory(tmp_path, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    elsewhere.chmod(0o755)
+    root = tmp_path / "secrets"
+    root.mkdir()
+    (root / "test").symlink_to(elsewhere, target_is_directory=True)
+
+    assert _run(root) == 1
+
+    assert "symbolic link" in capsys.readouterr().err
+    assert list(elsewhere.iterdir()) == []
+    assert _mode(elsewhere) == 0o755
+
+
+def test_refuses_a_symlinked_secret_file(tmp_path, capsys):
+    env_dir = tmp_path / "test"
+    env_dir.mkdir()
+    target = tmp_path / "target"
+    target.write_text("x", encoding="ascii")
+    target.chmod(0o600)
+    (env_dir / "app_encryption_key").symlink_to(target)
+
+    assert _run(tmp_path) == 1
+
+    assert "app_encryption_key" in capsys.readouterr().err
+    assert _mode(target) == 0o600
+
+
+def test_failed_write_closes_the_file_and_removes_it(tmp_path, monkeypatch):
+    opened: list[int] = []
+    real_open = os.open
+
+    def recording_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def failing_fchmod(fd, mode):
+        raise OSError(errno.EPERM, "fchmod refused")
+
+    # setup_secrets calls os.open and os.fchmod through the os module.
+    monkeypatch.setattr(os, "open", recording_open)
+    monkeypatch.setattr(os, "fchmod", failing_fchmod)
+
+    with pytest.raises(OSError, match="fchmod refused"):
+        _run(tmp_path)
+
+    assert len(opened) == 1
+    with pytest.raises(OSError) as closed:
+        os.fstat(opened[0])
+    assert closed.value.errno == errno.EBADF
+    assert list((tmp_path / "test").iterdir()) == []
 
 
 def test_environments_get_separate_directories(tmp_path):

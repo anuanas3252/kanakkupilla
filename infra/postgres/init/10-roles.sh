@@ -5,13 +5,15 @@
 # Keep the file executable: the image then runs it in its own shell instead of sourcing
 # it into the entrypoint.
 #
-# Passwords come from /run/secrets/pg_<role>_password (SR-10). Each one reaches psql
-# through the environment of that psql process only and is read with \getenv, and SQL
-# uses it only as a :'quoted' psql variable. A password is never interpolated into a
-# string and never appears in a process argument list.
+# Passwords come from the Compose secrets pg_<role>_password (SR-10), through the copies
+# that infra/postgres/entrypoint.sh makes in /run/kanakku-secrets: on a native Docker
+# Engine the postgres user cannot read the mounted files in /run/secrets themselves.
+# Each password reaches psql through the environment of that psql process only and is
+# read with \getenv, and SQL uses it only as a :'quoted' psql variable. A password is
+# never interpolated into a string and never appears in a process argument list.
 set -euo pipefail
 
-readonly SECRETS_DIR=/run/secrets
+readonly SECRETS_DIR=/run/kanakku-secrets
 # Steps 5 to 7, shared with the integration harness. BASH_SOURCE works whether the
 # entrypoint runs this file or sources it.
 DATABASE_ACL_SQL="$(dirname "${BASH_SOURCE[0]}")/sql/database-acl.sql"
@@ -71,6 +73,8 @@ KANAKKU_MIGRATOR_PASSWORD="$migrator_password" \
   KANAKKU_DISPATCHER_PASSWORD="$dispatcher_password" \
   KANAKKU_BACKUP_PASSWORD="$backup_password" \
   run_sql postgres --single-transaction <<'SQL'
+-- An error message shows no statement context, so no password.
+\set VERBOSITY terse
 \getenv migrator_password KANAKKU_MIGRATOR_PASSWORD
 \getenv api_password KANAKKU_API_PASSWORD
 \getenv ai_password KANAKKU_AI_PASSWORD
@@ -79,10 +83,13 @@ KANAKKU_MIGRATOR_PASSWORD="$migrator_password" \
 \getenv dispatcher_password KANAKKU_DISPATCHER_PASSWORD
 \getenv backup_password KANAKKU_BACKUP_PASSWORD
 
--- The server sees each password as a literal. If a statement fails, keep its text out
--- of the server log.
+-- The server sees each password as a literal. Keep the statement text out of the
+-- server log: not when a statement fails, not as a slow or sampled statement.
 SET log_min_error_statement = panic;
 SET log_statement = none;
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_transaction_sample_rate = 0;
 SET password_encryption = 'scram-sha-256';
 
 CREATE ROLE kanakku_migrator LOGIN BYPASSRLS
@@ -124,3 +131,10 @@ SQL
 # 7. Only the runtime roles may use the public schema, which holds the vector type.
 # The integration harness applies the same file to its test databases.
 run_sql kanakku --single-transaction <"$DATABASE_ACL_SQL"
+
+# 8. PUBLIC loses CONNECT and TEMPORARY on the maintenance databases as well, so the
+#    roles can connect to kanakku only. Only the superuser uses postgres and template1.
+run_sql postgres --single-transaction <<'SQL'
+REVOKE CONNECT, TEMPORARY ON DATABASE postgres FROM PUBLIC;
+REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
+SQL

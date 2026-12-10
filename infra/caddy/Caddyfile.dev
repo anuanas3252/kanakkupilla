@@ -37,6 +37,11 @@
 		-Via
 	}
 
+	# The caddy health check calls this, as in Caddyfile.
+	handle /healthz {
+		respond "ok" 200
+	}
+
 	handle /api/* {
 		reverse_proxy api:8000 {
 			header_up X-Request-ID {http.request.uuid}

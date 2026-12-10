@@ -139,6 +139,23 @@ def test_database_acl_grants_connect_only(migrator_engine, worker_db, database):
     }
 
 
+@pytest.mark.parametrize("database", ["postgres", "template1"])
+def test_no_role_may_use_the_maintenance_databases(migrator_engine, database):
+    """10-roles.sh step 8 revokes PUBLIC's CONNECT and TEMPORARY there."""
+    grantees = ("public", MIGRATOR, *RUNTIME_ROLES, BACKUP)
+    with migrator_engine.connect() as c:
+        granted = {
+            (grantee, privilege)
+            for grantee in grantees
+            for privilege in DATABASE_PRIVILEGES
+            if c.scalar(
+                text("select has_database_privilege(:grantee, :db, :privilege)"),
+                {"grantee": grantee, "db": database, "privilege": privilege},
+            )
+        }
+    assert granted == set()
+
+
 @pytest.mark.parametrize("role", RUNTIME_ROLES)
 def test_runtime_role_cannot_create_temp_table(engine_for, role):
     with engine_for(role).connect() as c, pytest.raises(ProgrammingError) as error:

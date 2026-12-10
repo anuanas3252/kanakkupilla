@@ -21,7 +21,7 @@ This runbook covers how to deploy, keep safe, and upgrade Kanakkupilla on one la
 The README has the commands. In short:
 
 1. `make setup-secrets ENV=prod`
-2. `cp -n infra/compose/env/prod.env.example infra/compose/env/prod.env`
+2. `cp -n infra/compose/env/prod.env.example infra/compose/env/prod.env`. Then set `KANAKKU_SECRETS_GID` in `prod.env` to the output of `id -g` (see Secrets below).
 3. `make build`
 4. `make up`
 5. `make create-owner LOGIN=<name>`. Store the authenticator secret and the 10 recovery codes it prints. They are shown once.
@@ -41,7 +41,16 @@ Tick each item before you rely on the stack.
 
 ## Secrets
 
-`make setup-secrets ENV=prod` creates one password file for each database role, a superuser password file, and `app_encryption_key`, under `infra/secrets/prod/`. The directory is mode 0700 and each file is mode 0600. The command never overwrites a file. The files are ignored by Git. Never commit them, paste them into a chat or a ticket, or put them in an image.
+`make setup-secrets ENV=prod` creates one password file for each database role, a superuser password file, and `app_encryption_key`, under `infra/secrets/prod/`. The directory is mode 0700 and each file is mode 0640. The command never overwrites a file. The files are ignored by Git. Never commit them, paste them into a chat or a ticket, or put them in an image.
+
+**Why 0640, and `KANAKKU_SECRETS_GID`.**
+
+- Compose mounts each secret file into its container as it is on the host: same owner, same group, same mode. On a native Docker Engine (a Linux host without Docker Desktop, and CI), the container user reads the file only if those permissions allow it. The API runs as uid 10001, not as you.
+- So the files are readable by their group, which is your primary group. The `api` and `migrate` containers join that group. `KANAKKU_SECRETS_GID` in `prod.env` names it: set it to the output of `id -g` for the user who ran `make setup-secrets`.
+- The `postgres` container does not need the group. Its entrypoint copies the secrets as root into a memory-only directory that only the `postgres` user can read, then drops privileges.
+- No other user of the laptop can read the files, because the directory is 0700.
+- `make up` and `make dev` check all of this before they start a stack. If a file has the wrong mode, or `KANAKKU_SECRETS_GID` is wrong, they stop and print what to change. Docker Desktop hides these mistakes, so the check applies the native rules even there.
+- Secrets created before this change are mode 0600. Run `make setup-secrets ENV=prod` again: it keeps every value and sets mode 0640.
 
 **Keep an offline copy of `app_encryption_key`** (SECURITY 5, RCV-03).
 
@@ -56,7 +65,7 @@ Also keep the 10 recovery codes that `make create-owner` printed. They are the w
 
 1. Read the change list for the new revision. Look for migrations and for changes to `infra/compose/env/*.env.example`. If a new setting appears, add it to your `prod.env`.
 2. Update the code: check out the new revision.
-3. Rebuild the images: `make build`. The build checks that the images run as non-root and contain no AI libraries or test tools.
+3. Rebuild the images: `make build`. The build checks that the images run as non-root and contain no AI libraries or test tools. Then run `make setup-secrets ENV=prod`. It creates any secret that the new version adds and sets the mode of the existing files. It never changes a value.
 4. Start the new version: `make up`. It runs the `migrate` service first, so the database schema is updated before the new API starts. Then it replaces the API and Caddy containers and waits until they are healthy.
 5. Check the result. `docker compose -p kanakku-prod --env-file infra/compose/env/prod.env -f infra/compose/compose.yaml ps` must show every service `healthy` (the `migrate` service shows `exited (0)`). Sign in, and open the security page.
 

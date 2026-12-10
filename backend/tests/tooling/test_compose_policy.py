@@ -1,0 +1,399 @@
+"""Tests for infra/scripts/check_compose_policy.py (SR-30, ARCHITECTURE 11.7).
+
+`check_policy` reads the JSON that `docker compose config --format json` prints. The
+fixture below has the shape of that output for the production stack. Each test
+breaks one rule of a valid config and expects a violation that names the service.
+`make lint-infra` runs the same check on the real resolved configs.
+"""
+
+import io
+import json
+from typing import Any
+
+import check_compose_policy as policy
+import pytest
+
+DIGEST = "sha256:" + "0123456789abcdef" * 4
+POSTGRES_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+
+
+def _hardened(**service: Any) -> dict[str, Any]:
+    return {
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        **service,
+    }
+
+
+def _port(published: str, target: int, host_ip: str | None) -> dict[str, Any]:
+    port: dict[str, Any] = {
+        "mode": "ingress",
+        "target": target,
+        "published": published,
+        "protocol": "tcp",
+    }
+    if host_ip is not None:
+        port["host_ip"] = host_ip
+    return port
+
+
+def valid_config() -> dict[str, Any]:
+    """A production config that passes every rule. A fresh copy on every call."""
+    app_env = {
+        "KANAKKU_ENVIRONMENT": "prod",
+        "KANAKKU_PUBLIC_ORIGIN": "https://kanakku.localhost",
+        "KANAKKU_DB_HOST": "postgres",
+        "KANAKKU_SESSION_IDLE_MINUTES": "30",
+        "KANAKKU_SESSION_ABSOLUTE_HOURS": "12",
+    }
+    return {
+        "name": "kanakku-prod",
+        "networks": {
+            "edge": {"name": "kanakku-prod_edge", "ipam": {}},
+            "app": {"name": "kanakku-prod_app", "ipam": {}, "internal": True},
+            "data": {"name": "kanakku-prod_data", "ipam": {}, "internal": True},
+        },
+        "services": {
+            "postgres": _hardened(
+                image=f"pgvector/pgvector:pg18@{DIGEST}",
+                cap_add=list(POSTGRES_CAPS),
+                environment={
+                    "POSTGRES_PASSWORD_FILE": "/run/secrets/pg_superuser_password"
+                },
+                networks={"data": None},
+                healthcheck={"test": ["CMD", "pg_isready"]},
+            ),
+            "migrate": _hardened(
+                image="kanakku/api:dev",
+                pull_policy="never",
+                user="10001:10001",
+                environment={**app_env, "KANAKKU_DB_USER": "kanakku_migrator"},
+                networks={"data": None},
+            ),
+            "api": _hardened(
+                image="kanakku/api:dev",
+                pull_policy="never",
+                user="10001:10001",
+                environment={**app_env, "KANAKKU_DB_USER": "kanakku_api"},
+                networks={"app": None, "data": None},
+                healthcheck={"test": ["CMD", "python", "-c", "..."]},
+            ),
+            "caddy": _hardened(
+                image="kanakku/caddy-web:dev",
+                pull_policy="never",
+                user="10002:10002",
+                environment={
+                    "KANAKKU_HOSTNAME": "kanakku.localhost",
+                    "KANAKKU_TLS_MODE": "internal",
+                },
+                ports=[
+                    _port("443", 8443, "127.0.0.1"),
+                    _port("80", 8080, "127.0.0.1"),
+                ],
+                networks={"edge": None, "app": None},
+                healthcheck={"test": ["CMD", "wget", "..."]},
+            ),
+        },
+    }
+
+
+def _about(violations: list[str], service: str, *words: str) -> bool:
+    """Whether some violation names `service` and contains every word."""
+    return any(
+        v.startswith(f"{service}:") and all(w in v for w in words) for v in violations
+    )
+
+
+def test_policy_accepts_valid_config():
+    assert policy.check_policy(valid_config()) == []
+
+
+# --- Rule 1: only caddy publishes, and only on the bind address ---
+
+
+def test_policy_rejects_published_port_on_api():
+    config = valid_config()
+    config["services"]["api"]["ports"] = [_port("8000", 8000, "127.0.0.1")]
+
+    assert _about(policy.check_policy(config), "api", "ports")
+
+
+@pytest.mark.parametrize("host_ip", [None, "", "0.0.0.0", "::"])  # noqa: S104
+def test_policy_rejects_wildcard_bind(host_ip):
+    config = valid_config()
+    config["services"]["caddy"]["ports"][0] = _port("443", 8443, host_ip)
+
+    assert _about(policy.check_policy(config), "caddy", "443")
+
+
+def test_policy_accepts_the_configured_bind_address():
+    config = valid_config()
+    config["services"]["caddy"]["ports"] = [_port("443", 8443, "10.8.0.2")]
+
+    assert policy.check_policy(config, bind_address="10.8.0.2") == []
+    assert _about(policy.check_policy(config), "caddy", "10.8.0.2")
+
+
+def test_policy_rejects_a_wildcard_bind_address_setting():
+    config = valid_config()
+    config["services"]["caddy"]["ports"][0] = _port("443", 8443, "0.0.0.0")  # noqa: S104
+
+    violations = policy.check_policy(config, bind_address="0.0.0.0")  # noqa: S104
+
+    assert _about(violations, "caddy", "443")
+
+
+def test_policy_rejects_host_networking():
+    config = valid_config()
+    config["services"]["caddy"]["network_mode"] = "host"
+
+    assert _about(policy.check_policy(config), "caddy", "network_mode")
+
+
+# --- Rule 2: no-new-privileges, cap_drop ALL, cap_add within the allow list ---
+
+
+def test_policy_rejects_missing_cap_drop():
+    config = valid_config()
+    del config["services"]["api"]["cap_drop"]
+
+    assert _about(policy.check_policy(config), "api", "cap_drop")
+
+
+def test_policy_rejects_partial_cap_drop():
+    config = valid_config()
+    config["services"]["caddy"]["cap_drop"] = ["NET_RAW"]
+
+    assert _about(policy.check_policy(config), "caddy", "cap_drop")
+
+
+@pytest.mark.parametrize(
+    ("service", "cap"), [("api", "NET_BIND_SERVICE"), ("postgres", "SYS_ADMIN")]
+)
+def test_policy_rejects_extra_cap(service, cap):
+    config = valid_config()
+    config["services"][service].setdefault("cap_add", []).append(cap)
+
+    assert _about(policy.check_policy(config), service, cap)
+
+
+def test_policy_reads_cap_names_with_the_cap_prefix():
+    config = valid_config()
+    config["services"]["postgres"]["cap_add"] = [f"CAP_{c}" for c in POSTGRES_CAPS]
+    config["services"]["migrate"]["cap_add"] = ["cap_net_raw"]
+
+    violations = policy.check_policy(config)
+
+    assert not _about(violations, "postgres")
+    assert _about(violations, "migrate", "NET_RAW")
+
+
+@pytest.mark.parametrize(
+    "security_opt", [[], ["no-new-privileges:false"], ["seccomp:unconfined"]]
+)
+def test_policy_rejects_missing_no_new_privileges(security_opt):
+    config = valid_config()
+    config["services"]["caddy"]["security_opt"] = security_opt
+
+    assert _about(policy.check_policy(config), "caddy", "no-new-privileges")
+
+
+def test_policy_rejects_privileged_mode():
+    config = valid_config()
+    config["services"]["postgres"]["privileged"] = True
+
+    assert _about(policy.check_policy(config), "postgres", "privileged")
+
+
+# --- Rule 3: only caddy joins a network that is not internal ---
+
+
+def test_policy_rejects_service_on_edge():
+    config = valid_config()
+    config["services"]["api"]["networks"]["edge"] = None
+
+    assert _about(policy.check_policy(config), "api", "edge")
+
+
+def test_policy_rejects_service_on_the_default_network():
+    config = valid_config()
+    config["networks"]["default"] = {"name": "kanakku-prod_default", "ipam": {}}
+    config["services"]["web-dev"] = _hardened(
+        image=f"node:24@{DIGEST}", user="1000:1000", networks={"default": None}
+    )
+
+    assert _about(policy.check_policy(config), "web-dev", "default")
+
+
+# --- Rule 4: app and data are internal ---
+
+
+@pytest.mark.parametrize("network", ["app", "data"])
+@pytest.mark.parametrize("internal", [False, None])
+def test_policy_rejects_app_or_data_network_that_is_not_internal(network, internal):
+    config = valid_config()
+    if internal is None:
+        del config["networks"][network]["internal"]
+    else:
+        config["networks"][network]["internal"] = internal
+
+    violations = policy.check_policy(config)
+
+    assert any(v.startswith(f"network {network}:") for v in violations)
+
+
+@pytest.mark.parametrize("network", ["app", "data"])
+def test_policy_rejects_missing_app_or_data_network(network):
+    config = valid_config()
+    del config["networks"][network]
+    for service in config["services"].values():
+        service["networks"].pop(network, None)
+
+    violations = policy.check_policy(config)
+
+    assert any(v.startswith(f"network {network}:") for v in violations)
+
+
+# --- Rule 5: no literal secret in the environment ---
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "KANAKKU_DB_PASSWORD",
+        "KANAKKU_APP_ENCRYPTION_KEY",
+        "CLIENT_SECRET",
+        "api_token",
+    ],
+)
+def test_policy_rejects_literal_password_env(key):
+    config = valid_config()
+    config["services"]["api"]["environment"][key] = "not-a-real-value"
+
+    assert _about(policy.check_policy(config), "api", key)
+
+
+def test_policy_ignores_secret_file_paths_in_env():
+    config = valid_config()
+    config["services"]["api"]["environment"]["KANAKKU_TOKEN_FILE"] = "/run/secrets/t"
+
+    assert policy.check_policy(config) == []
+
+
+# --- Rule 6: own images are never pulled, third-party images are pinned by digest ---
+
+
+@pytest.mark.parametrize("service", ["migrate", "api", "caddy"])
+@pytest.mark.parametrize("pull_policy", [None, "missing", "always", "build"])
+def test_policy_rejects_kanakku_image_without_pull_never(service, pull_policy):
+    """Only make build makes kanakku/ images; Docker Hub's kanakku/ is not ours."""
+    config = valid_config()
+    if pull_policy is None:
+        del config["services"][service]["pull_policy"]
+    else:
+        config["services"][service]["pull_policy"] = pull_policy
+
+    violations = policy.check_policy(config)
+
+    assert len(violations) == 1, violations
+    assert _about(violations, service, "pull_policy", "never")
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "pgvector/pgvector:pg18",
+        "pgvector/pgvector@sha256:abc",
+        "registry.example/kanakku/api:dev",
+    ],
+)
+def test_policy_rejects_unpinned_third_party_image(image):
+    config = valid_config()
+    config["services"]["postgres"]["image"] = image
+
+    assert _about(policy.check_policy(config), "postgres", "sha256")
+
+
+# --- Rule 7: a user, except where the image entrypoint must start as root ---
+
+
+def test_policy_rejects_missing_user():
+    config = valid_config()
+    del config["services"]["api"]["user"]
+
+    assert _about(policy.check_policy(config), "api", "user")
+
+
+@pytest.mark.parametrize("user", ["root", "0", "0:0", "root:10001", ""])
+def test_policy_rejects_root_user(user):
+    config = valid_config()
+    config["services"]["caddy"]["user"] = user
+
+    assert _about(policy.check_policy(config), "caddy", "user")
+
+
+# --- Rule 8: health checks ---
+
+
+@pytest.mark.parametrize("service", ["postgres", "api", "caddy"])
+def test_policy_rejects_missing_healthcheck(service):
+    config = valid_config()
+    del config["services"][service]["healthcheck"]
+
+    assert _about(policy.check_policy(config), service, "health")
+
+
+@pytest.mark.parametrize(
+    "healthcheck", [{"disable": True, "test": ["CMD", "true"]}, {"test": ["NONE"]}]
+)
+def test_policy_rejects_disabled_healthcheck(healthcheck):
+    config = valid_config()
+    config["services"]["api"]["healthcheck"] = healthcheck
+
+    assert _about(policy.check_policy(config), "api", "health")
+
+
+def test_policy_rejects_missing_required_service():
+    config = valid_config()
+    del config["services"]["caddy"]
+
+    assert _about(policy.check_policy(config), "caddy", "health")
+
+
+# --- main ---
+
+
+def _main(monkeypatch, config: dict[str, Any], *args: str) -> int:
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(config)))
+    return policy.main(list(args))
+
+
+def test_main_passes_a_valid_config(monkeypatch, capsys):
+    assert _main(monkeypatch, valid_config()) == 0
+    assert "no violations" in capsys.readouterr().out
+
+
+def test_main_lists_every_violation_and_fails(monkeypatch, capsys):
+    config = valid_config()
+    config["services"]["api"]["ports"] = [_port("8000", 8000, "127.0.0.1")]
+    del config["services"]["migrate"]["user"]
+
+    assert _main(monkeypatch, config) == 1
+
+    err = capsys.readouterr().err
+    assert "api:" in err
+    assert "migrate:" in err
+
+
+def test_main_takes_the_bind_address(monkeypatch):
+    config = valid_config()
+    config["services"]["caddy"]["ports"] = [_port("443", 8443, "10.8.0.2")]
+
+    assert _main(monkeypatch, config, "--bind-address", "10.8.0.2") == 0
+
+
+def test_main_fails_closed_on_input_that_is_not_a_config(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", io.StringIO("[]"))
+
+    assert policy.main([]) == 2
+    assert capsys.readouterr().err
