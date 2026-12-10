@@ -10,6 +10,7 @@ from kanakku.modules.identity.domain.passwords import (
     hash_password,
     normalize_password,
     validate_new_password,
+    validate_password_length,
     verify_password,
 )
 
@@ -47,6 +48,41 @@ def test_too_long_has_its_own_code_and_field():
     [error] = e.value.errors
     assert error.code == "too_long"
     assert error.loc == ("password",)
+
+
+def test_validate_password_length_refuses_only_the_upper_limit():
+    # Sign-in checks the upper limit before Argon2. A short password is just wrong.
+    validate_password_length("")
+    validate_password_length("x")
+    validate_password_length("x" * MAX_PASSWORD_LENGTH)
+    with pytest.raises(ValidationFailed) as e:
+        validate_password_length("x" * (MAX_PASSWORD_LENGTH + 1))
+    [error] = e.value.errors
+    assert (error.loc, error.code) == (("password",), "too_long")
+
+
+def test_validate_password_length_counts_after_nfkc_and_names_the_field():
+    # U+FDFA expands to 18 characters under NFKC: 57 of them are 1,026.
+    with pytest.raises(ValidationFailed) as e:
+        validate_password_length("\ufdfa" * 57, field="current")
+    assert e.value.errors[0].loc == ("current",)
+    validate_password_length("e\u0301" * 1000)  # composes to 1,000
+
+
+def test_validate_password_length_never_echoes_the_password():
+    secret = "q" * 1020 + "LEAK1"
+    with pytest.raises(ValidationFailed) as e:
+        validate_password_length(secret)
+    for text in (str(e.value), repr(e.value), e.value.errors[0].message):
+        assert "LEAK1" not in text
+
+
+def test_validate_new_password_and_sign_in_share_the_too_long_error():
+    with pytest.raises(ValidationFailed) as new:
+        validate_new_password("x" * 1025, field="password")
+    with pytest.raises(ValidationFailed) as sign_in:
+        validate_password_length("x" * 1025, field="password")
+    assert new.value.errors == sign_in.value.errors
 
 
 def test_too_short_defaults_to_the_new_password_field():
