@@ -76,4 +76,42 @@ describe("Button", () => {
     expect(link).toHaveAttribute("href", "/accounts");
     expect(link).toHaveClass("bg-popover");
   });
+
+  it("is a plain button by default, so it does not submit the form it sits in", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <Button>Show more</Button>
+        <Button type="submit">Sign in</Button>
+      </form>,
+    );
+
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute("type", "button");
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    expect(screen.getByRole("button", { name: "Sign in" })).toHaveAttribute("type", "submit");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a reset type, and adds no type to the element it renders with asChild", () => {
+    render(
+      <>
+        <Button type="reset">Clear</Button>
+        <Button asChild>
+          <a href="/accounts">Accounts</a>
+        </Button>
+      </>,
+    );
+
+    expect(screen.getByRole("button", { name: "Clear" })).toHaveAttribute("type", "reset");
+    expect(screen.getByRole("link", { name: "Accounts" })).not.toHaveAttribute("type");
+  });
 });
