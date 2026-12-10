@@ -168,3 +168,71 @@ scan: build ## Scan dependencies, source, secrets, images and licences; fail on 
 	$(UV_RUN) pip-licenses --python "$$dir/venv/bin/python" --from=mixed --format=json > "$$dir/pip.json"; \
 	pnpm -r licenses list --prod --json > "$$dir/pnpm.json"; \
 	$(UV_RUN) python $(INFRA_SCRIPTS)/check_licenses.py --pip "$$dir/pip.json" --pnpm "$$dir/pnpm.json"
+
+# --- CI gate and acceptance tests (TEST 4.3 and 7, ARCHITECTURE 15) ---
+# `make ci` runs the same gates as the CI workflow, in the order of ARCHITECTURE 15. It stops at
+# the first failure. test-int, scan, build and test-e2e need Docker. scan needs gitleaks and
+# trivy (see README). `scan` builds the images first, so the later `build` finds them cached.
+# The recipe is one sub-make per gate so that tests/tooling/test_makefile.py can read the order.
+.PHONY: ci
+ci: ## Run every CI gate in order (needs Docker, gitleaks, trivy, and a browser for the e2e tests)
+	$(MAKE) --no-print-directory check-gitignore
+	$(MAKE) --no-print-directory lint
+	$(MAKE) --no-print-directory lint-infra
+	$(MAKE) --no-print-directory typecheck
+	$(MAKE) --no-print-directory boundaries
+	$(MAKE) --no-print-directory test-unit
+	$(MAKE) --no-print-directory test-property
+	$(MAKE) --no-print-directory test-contract
+	$(MAKE) --no-print-directory test-int
+	$(MAKE) --no-print-directory scan
+	$(MAKE) --no-print-directory build
+	$(MAKE) --no-print-directory check-design-bundle
+	$(MAKE) --no-print-directory test-e2e
+	$(UV_RUN) python $(INFRA_SCRIPTS)/at_report.py
+
+# pytest exits with status 5 when a folder has no tests yet. These folders are empty until their
+# milestones add tests, so status 5 is accepted. Any other non-zero status fails the target.
+.PHONY: test-property test-ai test-recovery test-perf
+test-property: ## Run the Hypothesis property tests (none until M1)
+	$(UV_RUN) pytest tests/property || [ $$? -eq 5 ]
+
+test-ai: ## Run the AI evaluation with fake models (none until M4)
+	$(UV_RUN) pytest tests/ai_eval || [ $$? -eq 5 ]
+
+test-recovery: ## Run the backup and restore drills (none until M1)
+	$(UV_RUN) pytest tests/recovery || [ $$? -eq 5 ]
+
+test-perf: ## Run the performance runs on the reference workload (none until M6)
+	$(UV_RUN) pytest tests/perf || [ $$? -eq 5 ]
+
+# `make test-at ID=AT-07` runs one scenario at every level: the Python tests tagged
+# @pytest.mark.at("AT-07"), then the Playwright tests with @AT-07 in the title. Either side may
+# have no tests (pytest status 5, and --pass-with-no-tests for Playwright). A scenario at the
+# integration level needs the test stack (make test-stack-up), and one at the end-to-end level
+# needs the e2e stack that `make test-e2e` starts.
+.PHONY: test-at
+test-at: ## Run one acceptance scenario at any level: make test-at ID=AT-07
+	@[[ "$(ID)" =~ ^AT-[0-9]{2}$$ ]] || { echo "usage: make test-at ID=AT-07 (an ID is AT- and two digits)" >&2; exit 2; }
+	$(UV_RUN) pytest --at $(ID) || [ $$? -eq 5 ]
+	$(PNPM_WEB) exec playwright test --grep @$(ID) --pass-with-no-tests
+
+# DS-20: the design guide (the /_design route) is a development tool and must not ship. The
+# production bundle must not contain its marker. The check fails closed: a failed build, or a
+# build that wrote no index.html, is an error, not a clean bundle. grep status 1 means "not
+# found"; any other status fails (0 found, 2 error). `! grep` would not stop under `set -e`.
+WEB_DIST ?= apps/web/dist
+DESIGN_GUIDE_MARKER := data-design-guide
+
+.PHONY: check-design-bundle
+check-design-bundle: ## Build the web app for production and fail if the design guide is in it (DS-20)
+	$(PNPM_WEB) build
+	@test -f "$(WEB_DIST)/index.html" || { echo "check-design-bundle: $(WEB_DIST)/index.html is missing, so the build wrote no bundle" >&2; exit 1; }
+	@rc=0; found="$$(grep -rl -e '$(DESIGN_GUIDE_MARKER)' "$(WEB_DIST)")" || rc=$$?; \
+		if [ $$rc -eq 0 ]; then \
+			echo "check-design-bundle: $(DESIGN_GUIDE_MARKER) is in the production bundle (DS-20):" >&2; \
+			echo "$$found" >&2; exit 1; \
+		elif [ $$rc -ne 1 ]; then \
+			echo "check-design-bundle: grep failed with status $$rc" >&2; exit 1; \
+		fi; \
+		echo "check-design-bundle: $(DESIGN_GUIDE_MARKER) is not in $(WEB_DIST)"

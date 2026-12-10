@@ -1,0 +1,67 @@
+# Which milestone owns each acceptance scenario (DELIVERY Appendix B, TEST 4.3).
+#
+# `infra/scripts/at_report.py` (run last by `make ci`) fails when a scenario owned by a
+# milestone in `completed` has no test tagged with its ID (`@pytest.mark.at("AT-07")` in
+# Python, `@AT-07` in a Playwright test title). A scenario of a milestone that is not
+# complete is never reported, so the report stays green while the work is under way.
+#
+# Rules for editing this file:
+#   - `[scenarios]` copies DELIVERY Appendix B. A test compares them, so change both together.
+#   - Add a milestone to `completed` in the commit that passes its exit gate, not before.
+#   - M0 owns no scenario, so `completed = ["M0"]` reports nothing yet.
+
+completed = ["M0"]
+
+[scenarios]
+AT-01 = "M1"
+AT-02 = "M1"
+AT-03 = "M1"
+AT-04 = "M1"
+AT-05 = "M2"
+AT-06 = "M2"
+AT-07 = "M3"
+AT-08 = "M2"
+AT-09 = "M1"
+AT-10 = "M4"
+AT-11 = "M4"
+AT-12 = "M4"
+AT-13 = "M4"
+AT-14 = "M1"
+AT-15 = "M3"
+AT-16 = "M4"
+AT-17 = "M5"
+AT-18 = "M4"
+AT-19 = "M4"
+AT-20 = "M2"
+AT-21 = "M1"
+AT-22 = "M1"
+AT-23 = "M4"
+AT-24 = "M4"
+AT-25 = "M2"
+AT-26 = "M2"
+AT-27 = "M4"
+AT-28 = "M5"
+AT-29 = "M4"
+AT-30 = "M1"
+AT-31 = "M3"
+AT-32 = "M5"
+AT-33 = "M4"
+AT-34 = "M1"
+AT-35 = "M3"
+AT-36 = "M4"
+AT-37 = "M1"
+AT-38 = "M4"
+AT-39 = "M4"
+AT-40 = "M5"
+AT-41 = "M2"
+AT-42 = "M2"
+AT-43 = "M2"
+AT-44 = "M2"
+AT-45 = "M3"
+AT-46 = "M3"
+AT-47 = "M6"
+AT-48 = "M3"
+AT-49 = "M4"
+AT-50 = "M3"
+AT-51 = "M3"
+AT-52 = "M4"

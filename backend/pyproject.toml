@@ -77,7 +77,8 @@ disallow_untyped_defs = false
 disallow_incomplete_defs = false
 
 [tool.pytest.ini_options]
-addopts = "--strict-markers -ra"
+# tests.plugins.acceptance adds the `at` marker and the --at and --at-list options (TEST 4.3).
+addopts = "--strict-markers -ra -p tests.plugins.acceptance"
 testpaths = ["tests"]
 pythonpath = ["."]
 
