@@ -14,6 +14,7 @@ from sqlalchemy.engine import URL
 
 from kanakku.platform.db.engine import create_db_engine
 from kanakku.platform.db.uow import UowFactory, make_uow_factory
+from kanakku.platform.security.crypto import Sealer
 from tests.integration.harness import (
     API_STATEMENT_TIMEOUT_MS,
     MIGRATOR,
@@ -100,6 +101,16 @@ def api_uow(api_engine: Engine) -> UowFactory:
     Call it with a principal from `tests.factories.principals`, or with None.
     """
     return make_uow_factory(api_engine, statement_timeout_ms=API_STATEMENT_TIMEOUT_MS)
+
+
+@pytest.fixture(scope="session")
+def sealer() -> Sealer:
+    """A sealer with one fixed test key, version 1 (ruling G6).
+
+    `tests.factories.identity.seed_owner` seals the TOTP secret with it, and the code
+    under test opens the secret with the same sealer.
+    """
+    return Sealer({1: b"\x01" * 32}, 1)
 
 
 @pytest.fixture(autouse=True)
