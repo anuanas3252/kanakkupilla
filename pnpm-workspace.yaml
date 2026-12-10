@@ -1,3 +1,15 @@
 packages:
   - "apps/*"
   - "packages/*"
+# Dependencies may not run build scripts or provide agent skills unless a decision here allows it.
+permissions:
+  "@tanstack/react-router":
+    skills: false
+# These plugins still declare ESLint 9 at most. Only the rules apps/web/eslint.config.js enables
+# were checked against ESLint 10: react/no-danger from eslint-plugin-react, and the jsx-a11y
+# recommended set, none of which uses an API that ESLint 10 removed. The rule tests in
+# apps/web/src/test/eslint-rules.test.ts run both. Before you enable any other rule from these
+# plugins, check it against ESLint 10 too. Remove an entry when its plugin declares ESLint 10.
+overrides:
+  eslint-plugin-jsx-a11y>eslint:peer: ^10.16.0
+  eslint-plugin-react>eslint:peer: ^10.16.0

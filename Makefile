@@ -23,21 +23,28 @@ UV_RUN := uv run --locked --directory backend
 # The one relaxation there is that scripts may print (ruling G3).
 INFRA_SCRIPTS := ../infra/scripts
 
+# Web commands run the apps/web package scripts through pnpm. They need the dependencies from
+# pnpm-lock.yaml: run `pnpm install --frozen-lockfile` after cloning and after the lockfile changes.
+PNPM_WEB := pnpm --filter web
+
 .PHONY: lint typecheck boundaries test-unit
-lint: ## Lint and check formatting (ruff) of the backend and infra/scripts
+lint: ## Lint and check formatting (ruff, ESLint) of the backend, infra/scripts and web
 	$(UV_RUN) ruff check
 	$(UV_RUN) ruff check --ignore T201 $(INFRA_SCRIPTS)
 	$(UV_RUN) ruff format --check . $(INFRA_SCRIPTS)
+	$(PNPM_WEB) lint
 
-typecheck: ## Type-check the backend, its tests, and infra/scripts (mypy strict)
+typecheck: ## Type-check the backend, its tests, infra/scripts and web (mypy strict, tsc strict)
 	$(UV_RUN) mypy src tests $(INFRA_SCRIPTS)
+	$(PNPM_WEB) typecheck
 
 boundaries: ## Check import boundaries (import-linter contracts and architecture tests)
 	$(UV_RUN) lint-imports
 	$(UV_RUN) pytest tests/architecture
 
-test-unit: ## Run the backend unit and tooling tests in parallel
+test-unit: ## Run the backend unit and tooling tests in parallel, then the web unit tests
 	$(UV_RUN) pytest tests/unit tests/tooling -n auto
+	$(PNPM_WEB) test
 
 # --- Secrets ---
 .PHONY: setup-secrets
