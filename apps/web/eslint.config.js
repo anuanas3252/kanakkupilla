@@ -18,12 +18,78 @@ const STORAGE_APIS = ["localStorage", "sessionStorage", "indexedDB", "caches"];
 const STORAGE_MESSAGE =
   "Browser storage is not allowed. Keep server data in TanStack Query and UI state in memory (SR-23, FRE-06).";
 
+// FRE-06: the TanStack Query cache is never persisted. No folder is exempt.
+const QUERY_PERSISTERS = /^@tanstack\/[^/]*persist/u;
+const QUERY_PERSISTER_MESSAGE = "The TanStack Query cache is never persisted (FRE-06).";
+
+// SR-22: untrusted text renders as text. react/no-danger sees only the JSX attribute, so the
+// selectors below also catch the prop in an object, such as createElement props or a spread.
+const DANGER_MESSAGE = "dangerouslySetInnerHTML is not allowed. Render untrusted text as text (SR-22).";
+
 // DS-19: only src/shared/ui imports the UI libraries.
 const UI_LIBRARIES = /^(?:@radix-ui\/|(?:radix-ui|recharts|cmdk|vaul|sonner|react-day-picker)(?:\/|$))/u;
 const UI_LIBRARY_MESSAGE = "Import UI components from @/shared/ui. Only src/shared/ui uses the UI libraries (DS-19).";
 
 // DS-09 and DS-21: money and numbers are formatted only in src/shared/money.
 const FORMAT_MESSAGE = "Format money and numbers only through src/shared/money (DS-09, DS-21).";
+
+// The restriction rules for src/. ESLint replaces a rule's options as a whole in a later config
+// entry, so each exempt folder gets the full set built here, minus only its own exemption.
+function restrictions({ allowUiLibraries = false, allowFormatting = false } = {}) {
+  const importPatterns = [{ regex: QUERY_PERSISTERS.source, caseSensitive: true, message: QUERY_PERSISTER_MESSAGE }];
+  const syntax = [
+    { selector: "Property[key.name='dangerouslySetInnerHTML']", message: DANGER_MESSAGE },
+    { selector: "Property[key.value='dangerouslySetInnerHTML']", message: DANGER_MESSAGE },
+    { selector: `ImportExpression[source.value=/${QUERY_PERSISTERS.source}/]`, message: QUERY_PERSISTER_MESSAGE },
+  ];
+  const properties = [
+    ...STORAGE_APIS.map((property) => ({ property, message: STORAGE_MESSAGE })),
+    { property: "dangerouslySetInnerHTML", message: DANGER_MESSAGE },
+  ];
+  if (!allowUiLibraries) {
+    importPatterns.push({ regex: UI_LIBRARIES.source, caseSensitive: true, message: UI_LIBRARY_MESSAGE });
+    syntax.push({ selector: `ImportExpression[source.value=/${UI_LIBRARIES.source}/]`, message: UI_LIBRARY_MESSAGE });
+  }
+  if (!allowFormatting) {
+    syntax.push(
+      { selector: "MemberExpression[object.name='Intl'][property.name='NumberFormat']", message: FORMAT_MESSAGE },
+      { selector: "MemberExpression[property.name=/^(?:toLocaleString|toFixed)$/]", message: FORMAT_MESSAGE },
+      {
+        selector: ":matches(VariableDeclarator[init.name='Intl'], AssignmentExpression[right.name='Intl']) > ObjectPattern > Property[key.name='NumberFormat']",
+        message: FORMAT_MESSAGE,
+      },
+    );
+    properties.push({ object: "Intl", property: "NumberFormat", message: FORMAT_MESSAGE });
+  }
+  return {
+    "no-restricted-imports": ["error", { patterns: importPatterns }],
+    "no-restricted-syntax": ["error", ...syntax],
+    "no-restricted-properties": ["error", ...properties],
+  };
+}
+
+// Web source under src/ is TypeScript. A JavaScript file there would miss the typed rules.
+const kanakku = {
+  rules: {
+    "typescript-only": {
+      meta: {
+        type: "problem",
+        docs: { description: "Report JavaScript files under src/." },
+        schema: [],
+        messages: {
+          javascript: "Web source under src/ is TypeScript. Rename this file to .ts or .tsx.",
+        },
+      },
+      create(context) {
+        return {
+          Program(node) {
+            context.report({ node, messageId: "javascript" });
+          },
+        };
+      },
+    },
+  },
+};
 
 // ARCHITECTURE 10.2 names the feature folders. Folders that already exist are added, so a new
 // feature is fenced in even before it joins this list.
@@ -85,7 +151,7 @@ export default defineConfig([
     languageOptions: { globals: globals.node },
   },
   {
-    files: ["**/*.{ts,tsx}"],
+    files: ["**/*.{ts,tsx,mts,cts}"],
     extends: [tseslint.configs.strictTypeChecked],
     languageOptions: {
       parserOptions: {
@@ -95,7 +161,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: ["src/**/*.{ts,tsx,mts,cts}"],
     extends: [reactHooks.configs.flat.recommended, jsxA11y.flatConfigs.recommended],
     plugins: { react, import: importX },
     languageOptions: { globals: globals.browser },
@@ -106,28 +172,22 @@ export default defineConfig([
       // SR-22: untrusted text renders as text.
       "react/no-danger": "error",
       "no-restricted-globals": ["error", ...STORAGE_APIS.map((name) => ({ name, message: STORAGE_MESSAGE }))],
-      "no-restricted-properties": [
-        "error",
-        ...STORAGE_APIS.map((property) => ({ property, message: STORAGE_MESSAGE })),
-      ],
-      "no-restricted-imports": [
-        "error",
-        { patterns: [{ regex: UI_LIBRARIES.source, caseSensitive: true, message: UI_LIBRARY_MESSAGE }] },
-      ],
-      "no-restricted-syntax": [
-        "error",
-        { selector: "MemberExpression[object.name='Intl'][property.name='NumberFormat']", message: FORMAT_MESSAGE },
-        { selector: "MemberExpression[property.name=/^(?:toLocaleString|toFixed)$/]", message: FORMAT_MESSAGE },
-      ],
+      ...restrictions(),
       "import/no-restricted-paths": ["error", { basePath: root, zones: boundaryZones }],
     },
   },
   {
-    files: ["src/shared/ui/**"],
-    rules: { "no-restricted-imports": "off" },
+    files: ["src/shared/ui/**/*.{ts,tsx,mts,cts}"],
+    rules: restrictions({ allowUiLibraries: true }),
   },
   {
-    files: ["src/shared/money/**"],
-    rules: { "no-restricted-syntax": "off" },
+    files: ["src/shared/money/**/*.{ts,tsx,mts,cts}"],
+    rules: restrictions({ allowFormatting: true }),
+  },
+  {
+    files: ["src/**/*.{js,jsx,mjs,cjs}"],
+    plugins: { kanakku },
+    languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+    rules: { "kanakku/typescript-only": "error" },
   },
 ]);
