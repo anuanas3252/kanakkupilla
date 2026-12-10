@@ -10,11 +10,11 @@ On entry the unit sets, for its transaction only (`set_config(..., true)`, which
 are bound parameters. The settings end with the transaction, so a pooled connection
 never carries one owner's context into the next unit of work.
 
-A unit without a principal sets `app.owner_id` to `NO_OWNER_ID`, the nil UUID, and so
-sees no owned row. It cannot leave the setting unset: once any transaction on a
-connection has set `app.owner_id`, PostgreSQL keeps the name defined with the value
-`''` after the transaction ends, and the policy cast `''::uuid` raises an error instead
-of matching nothing. Owner IDs are UUIDv7, so no owner has the nil UUID.
+A unit without a principal sets `app.owner_id` to the empty string, never to a stand-in
+owner. The owner policy reads the setting through `NULLIF(..., '')`, so an empty value
+compares as NULL: the unit sees no owned row and cannot insert one (controller ruling
+R-RLS). Setting it, rather than leaving it alone, also overrides any value the
+connection might still hold at session level.
 
 A unit runs exactly one transaction. It cannot be entered twice, and after `commit()`
 neither the unit nor its session runs another statement. Its session does not begin
@@ -26,15 +26,14 @@ from collections.abc import Callable
 from enum import Enum, auto
 from types import TracebackType
 from typing import Final, Self
-from uuid import UUID
 
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from kanakku.platform.security.principal import Principal
 
-# The owner context of a unit without a principal. It matches no owner's rows.
-NO_OWNER_ID: Final = UUID(int=0)
+# `app.owner_id` in a unit without a principal. The policy reads it as NULL.
+_NO_OWNER: Final = ""
 
 _SET_STATEMENT_TIMEOUT: Final = text(
     "SELECT set_config('statement_timeout', :ms, true)"
@@ -111,10 +110,10 @@ class UnitOfWork:
             session.execute(
                 _SET_STATEMENT_TIMEOUT, {"ms": str(self._statement_timeout_ms)}
             )
-            owner_id = (
-                NO_OWNER_ID if self._principal is None else self._principal.owner_id
+            owner = (
+                _NO_OWNER if self._principal is None else str(self._principal.owner_id)
             )
-            session.execute(_SET_OWNER, {"owner": str(owner_id)})
+            session.execute(_SET_OWNER, {"owner": owner})
         except BaseException:
             session.close()
             self._state = _State.CLOSED

@@ -1,10 +1,14 @@
 """The unit of work: one transaction per command, scoped to the principal's owner, with
 a statement timeout (SR-01, ARCHITECTURE 6.4 and 7.8).
 
-The probe table `ops.rls_probe` is created as the migrator with the forced-RLS
-statements of Global Constraints (RLS) and `GRANT SELECT, INSERT TO kanakku_api`, then
-seeded with one row for owner A and one for owner B. Every runtime path runs as
-kanakku_api.
+The probe table `ops.rls_probe` is created as the migrator with
+`owner_rls_statements("ops.rls_probe")`, the one source of the owner policy SQL, and
+`GRANT SELECT, INSERT TO kanakku_api`, then seeded with one row for owner A and one for
+owner B. Every runtime path runs as kanakku_api.
+
+A unit without a principal sets `app.owner_id` to '', never to a stand-in owner. The
+policy reads '' as NULL (ruling R-RLS), so the unit sees no row and cannot insert one,
+also on a pooled connection that served an owner before.
 """
 
 from collections.abc import Iterator
@@ -18,20 +22,13 @@ from sqlalchemy.orm import Session
 
 from kanakku.kernel.ids import new_id
 from kanakku.platform.db.engine import create_db_engine
-from kanakku.platform.db.uow import NO_OWNER_ID, UnitOfWork, make_uow_factory
+from kanakku.platform.db.migration_helpers import owner_rls_statements
+from kanakku.platform.db.uow import UnitOfWork, make_uow_factory
 from tests.factories.principals import principal_for_tests
 from tests.integration.harness import role_url, sqlstate_of
 
 API = "kanakku_api"
 API_TIMEOUT_MS = 5000
-# The forced-RLS statements for an owned table, as in Global Constraints (RLS).
-OWNER_RLS = (
-    "ALTER TABLE ops.rls_probe ENABLE ROW LEVEL SECURITY",
-    "ALTER TABLE ops.rls_probe FORCE ROW LEVEL SECURITY",
-    "CREATE POLICY owner_isolation ON ops.rls_probe"
-    " USING (owner_id = current_setting('app.owner_id', true)::uuid)"
-    " WITH CHECK (owner_id = current_setting('app.owner_id', true)::uuid)",
-)
 INSERT = text("insert into ops.rls_probe (owner_id, label) values (:owner, :label)")
 LABELS = text("select label from ops.rls_probe order by label")
 OWNER_SETTING = text("select current_setting('app.owner_id', true)")
@@ -51,7 +48,7 @@ def owners(migrator_engine: Engine) -> Iterator[Owners]:
     with migrator_engine.begin() as c:
         c.execute(text("drop table if exists ops.rls_probe"))
         c.execute(text("create table ops.rls_probe (owner_id uuid, label text)"))
-        for statement in OWNER_RLS:
+        for statement in owner_rls_statements("ops.rls_probe"):
             c.execute(text(statement))
         c.execute(text("grant select, insert on ops.rls_probe to kanakku_api"))
         c.execute(INSERT, [{"owner": seeded.a, "label": "a"}])
@@ -152,8 +149,10 @@ def test_api_uow_uses_the_api_statement_timeout(api_uow):
 
 @pytest.mark.parametrize("with_principal", [True, False], ids=["principal", "none"])
 def test_uow_sets_its_context_with_bound_parameters(api_engine, with_principal):
-    owner_id = new_id() if with_principal else NO_OWNER_ID
+    owner_id = new_id()
     principal = principal_for_tests(owner_id) if with_principal else None
+    # Without a principal the owner is empty, never a stand-in owner (ruling R-RLS).
+    owner = str(owner_id) if with_principal else ""
     calls: list[tuple[str, object]] = []
 
     def record(_conn, _cursor, statement, parameters, _context, _many):
@@ -163,12 +162,12 @@ def test_uow_sets_its_context_with_bound_parameters(api_engine, with_principal):
     event.listen(api_engine, "before_cursor_execute", record)
     try:
         with make_uow_factory(api_engine, statement_timeout_ms=1234)(principal) as u:
-            assert u.session.scalar(OWNER_SETTING) == str(owner_id)
+            assert u.session.scalar(OWNER_SETTING) == owner
     finally:
         event.remove(api_engine, "before_cursor_execute", record)
     assert [parameters for _, parameters in calls] == [
         {"ms": "1234"},
-        {"owner": str(owner_id)},
+        {"owner": owner},
     ]
     assert ["statement_timeout" in statement for statement, _ in calls] == [True, False]
     assert all(str(owner_id) not in statement for statement, _ in calls)
@@ -208,6 +207,32 @@ def test_owner_context_ends_with_the_unit_of_work(
     with uow(None) as u:
         assert u.session.scalar(BACKEND_PID) == pid
         assert _labels(u.session) == []
+
+
+def test_reused_connection_without_principal_reads_nothing_and_cannot_insert(
+    one_connection_engine, owners, migrator_engine
+):
+    uow = make_uow_factory(one_connection_engine, statement_timeout_ms=API_TIMEOUT_MS)
+    with uow(principal_for_tests(owners.a)) as u:
+        pid = u.session.scalar(BACKEND_PID)
+        u.session.execute(INSERT, {"owner": owners.a, "label": "a2"})
+        u.commit()
+
+    # The connection now holds app.owner_id as '' at session level. A unit without a
+    # principal on it reads no row and raises nothing.
+    with uow(None) as u:
+        assert u.session.scalar(BACKEND_PID) == pid
+        assert u.session.scalar(OWNER_SETTING) == ""
+        assert _labels(u.session) == []
+
+    # Nor can it insert, for any owner: the RLS check rejects the row (G7).
+    for owner in (owners.a, owners.b):
+        with uow(None) as u:
+            assert u.session.scalar(BACKEND_PID) == pid
+            with pytest.raises(ProgrammingError) as error:
+                u.session.execute(INSERT, {"owner": owner, "label": "x"})
+            assert sqlstate_of(error.value) == "42501"
+    assert _stored_labels(migrator_engine) == ["a", "a2", "b"]
 
 
 def test_uow_runs_exactly_one_transaction(api_uow, owners, migrator_engine):
