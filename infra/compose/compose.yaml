@@ -77,6 +77,9 @@ services:
   # replaced (`make create-owner`), because only kanakku_migrator may create the owner.
   migrate:
     image: kanakku/api:${KANAKKU_IMAGE_TAG:-dev}
+    # Only `make build` makes kanakku/ images. The kanakku namespace on Docker Hub is not
+    # ours, so a missing tag must fail here, never be pulled (rule 6 of the policy).
+    pull_policy: never
     command: ["alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
     user: "10001:10001"
     group_add: ["${KANAKKU_SECRETS_GID:?set it in the env file}"]
@@ -102,6 +105,7 @@ services:
 
   api:
     image: kanakku/api:${KANAKKU_IMAGE_TAG:-dev}
+    pull_policy: never
     user: "10001:10001"
     group_add: ["${KANAKKU_SECRETS_GID:?set it in the env file}"]
     environment:
@@ -135,6 +139,7 @@ services:
 
   caddy:
     image: kanakku/caddy-web:${KANAKKU_IMAGE_TAG:-dev}
+    pull_policy: never
     user: "10002:10002"
     environment:
       KANAKKU_HOSTNAME: ${KANAKKU_HOSTNAME:?set it in the env file}

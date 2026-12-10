@@ -65,12 +65,14 @@ def valid_config() -> dict[str, Any]:
             ),
             "migrate": _hardened(
                 image="kanakku/api:dev",
+                pull_policy="never",
                 user="10001:10001",
                 environment={**app_env, "KANAKKU_DB_USER": "kanakku_migrator"},
                 networks={"data": None},
             ),
             "api": _hardened(
                 image="kanakku/api:dev",
+                pull_policy="never",
                 user="10001:10001",
                 environment={**app_env, "KANAKKU_DB_USER": "kanakku_api"},
                 networks={"app": None, "data": None},
@@ -78,6 +80,7 @@ def valid_config() -> dict[str, Any]:
             ),
             "caddy": _hardened(
                 image="kanakku/caddy-web:dev",
+                pull_policy="never",
                 user="10002:10002",
                 environment={
                     "KANAKKU_HOSTNAME": "kanakku.localhost",
@@ -216,7 +219,7 @@ def test_policy_rejects_service_on_the_default_network():
     config = valid_config()
     config["networks"]["default"] = {"name": "kanakku-prod_default", "ipam": {}}
     config["services"]["web-dev"] = _hardened(
-        image="kanakku/web-dev:dev", user="1000:1000", networks={"default": None}
+        image=f"node:24@{DIGEST}", user="1000:1000", networks={"default": None}
     )
 
     assert _about(policy.check_policy(config), "web-dev", "default")
@@ -277,7 +280,23 @@ def test_policy_ignores_secret_file_paths_in_env():
     assert policy.check_policy(config) == []
 
 
-# --- Rule 6: third-party images are pinned by digest ---
+# --- Rule 6: own images are never pulled, third-party images are pinned by digest ---
+
+
+@pytest.mark.parametrize("service", ["migrate", "api", "caddy"])
+@pytest.mark.parametrize("pull_policy", [None, "missing", "always", "build"])
+def test_policy_rejects_kanakku_image_without_pull_never(service, pull_policy):
+    """Only make build makes kanakku/ images; Docker Hub's kanakku/ is not ours."""
+    config = valid_config()
+    if pull_policy is None:
+        del config["services"][service]["pull_policy"]
+    else:
+        config["services"][service]["pull_policy"] = pull_policy
+
+    violations = policy.check_policy(config)
+
+    assert len(violations) == 1, violations
+    assert _about(violations, service, "pull_policy", "never")
 
 
 @pytest.mark.parametrize(

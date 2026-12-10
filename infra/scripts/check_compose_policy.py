@@ -18,8 +18,9 @@ already substituted and every override file is already merged. The rules:
 5. No environment key that names a password, secret, token, or key holds a literal
    value. Secrets are files under /run/secrets (SR-10). A key that ends in `_FILE`
    holds the path of such a file, so it is allowed.
-6. Every image outside `kanakku/` (the images that `make build` builds) is pinned by
-   digest (SR-29).
+6. A `kanakku/` image (one that `make build` builds) has `pull_policy: never`. The
+   `kanakku` namespace on Docker Hub is not ours, so Compose must never pull it, not
+   even when the local tag is missing. Every other image is pinned by digest (SR-29).
 7. Every service runs as a user that is not root, except the services in
    `ROOT_ENTRYPOINT_ALLOWED`.
 8. postgres, api, and caddy have a health check that is not disabled.
@@ -56,6 +57,7 @@ HEALTHCHECKED = ("postgres", "api", "caddy")
 SECRET_NAME = re.compile(r"PASSWORD|SECRET|TOKEN|KEY", re.IGNORECASE)
 FILE_SUFFIX = "_FILE"
 OWN_IMAGE_PREFIX = "kanakku/"
+NEVER_PULL = "never"
 PINNED = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -127,7 +129,14 @@ def _environment(name: str, service: dict[str, Any]) -> list[str]:
 
 def _image(name: str, service: dict[str, Any]) -> list[str]:
     image = service.get("image") or ""
-    if image.startswith(OWN_IMAGE_PREFIX) or PINNED.search(image):
+    if image.startswith(OWN_IMAGE_PREFIX):
+        if service.get("pull_policy") == NEVER_PULL:
+            return []
+        return [
+            f"{name}: image {image} needs pull_policy: {NEVER_PULL}; only make build "
+            f"makes it, and a pull would fetch an image from a namespace we do not own"
+        ]
+    if PINNED.search(image):
         return []
     return [f"{name}: image {image or '(none)'} is not pinned with @sha256:<digest>"]
 
