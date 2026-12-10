@@ -52,6 +52,21 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# The runtime needs only the virtual environment copied below, which has no pip of its own
+# (uv does not install it). The base image's pip is build tooling that the app never runs. It
+# vendors setuptools, and `make scan` found a fixed HIGH advisory in that vendored pin, so remove
+# pip, ensurepip (which would reinstall it), and setuptools and wheel if a base ever ships them.
+# `make build` fails if the base interpreter can import any of them. The virtual environment is
+# not copied yet, so `python` here is the base interpreter.
+RUN site="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    && stdlib="$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+    && test -d "$site" && test -d "$stdlib" \
+    && rm -rf /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.* \
+        "$site"/pip "$site"/pip-*.dist-info \
+        "$site"/setuptools "$site"/setuptools-*.dist-info "$site"/pkg_resources \
+        "$site"/wheel "$site"/wheel-*.dist-info \
+        "$stdlib"/ensurepip
+
 RUN groupadd --gid 10001 kanakku \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
         --shell /usr/sbin/nologin kanakku

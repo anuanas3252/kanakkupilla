@@ -303,6 +303,42 @@ def test_main_prints_no_pip_audit_arguments_when_any_row_is_bad(tmp_path, capsys
     assert "GHSA-old-old-old" in captured.err
 
 
+PENDING = "Pending owner approval."
+
+
+def test_row_pending_owner_approval_is_judged_by_format_and_date_only():
+    """The text of a cell never changes the verdict: a complete, unexpired row holds."""
+    for cells in (
+        {"reason": f"{PENDING} The base has no newer layer."},
+        {"owner": "Pending owner approval"},
+    ):
+        row = _row(id="CVE-2026-78661", **cells)
+
+        assert _problems(row) == []
+        assert _ignored(row) == ["CVE-2026-78661"]
+
+
+def test_row_pending_owner_approval_fails_the_scan_at_expiry():
+    """Pending approval does not extend a row. On its expiry date the scan fails."""
+    row = _row(
+        id="CVE-2026-78661",
+        reason=f"{PENDING} The base has no newer layer.",
+        expiry="2026-12-11",
+    )
+
+    day_before, expiry_day = date(2026, 12, 10), date(2026, 12, 11)
+    document = _document(row)
+    assert check_exceptions.expired_or_incomplete(document, day_before) == []
+    assert check_exceptions.ignored_ids(document, day_before) == ["CVE-2026-78661"]
+    problems = check_exceptions.expired_or_incomplete(document, expiry_day)
+    assert any("CVE-2026-78661 expired on 2026-12-11" in p for p in problems)
+    assert check_exceptions.ignored_ids(document, expiry_day) == []
+
+
+def test_pending_row_without_an_owner_is_still_incomplete():
+    assert any("missing owner" in p for p in _problems(_row(owner="", reason=PENDING)))
+
+
 def test_main_prints_one_id_per_line_for_trivy(tmp_path, capsys):
     path = _write(
         tmp_path,

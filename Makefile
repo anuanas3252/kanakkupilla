@@ -89,6 +89,8 @@ IMAGE_TAG ?= dev
 #   - the api image runs as uid 10001 and has no AI libraries (the ai extra is not installed)
 #     and no dev package (pytest comes only from the dev group, so it guards `--no-dev` now,
 #     while the ai extra is still empty);
+#   - the api image has no pip, ensurepip, setuptools or wheel in its base interpreter, no
+#     pip command, and still starts: alembic, uvicorn and kanakku import and alembic runs;
 #   - the caddy-web image runs as uid 10002, starts with every capability dropped, a read-only
 #     root and no-new-privileges (the SR-30 flags), and its binary has no file capabilities;
 #   - the Caddyfile is valid.
@@ -105,6 +107,17 @@ build: ## Build the kanakku/api and kanakku/caddy-web images (tag IMAGE_TAG, def
 		grep -q "ModuleNotFoundError: No module named '$$lib'" <<<"$$out" \
 			|| { echo "import $$lib failed for the wrong reason: $$out"; exit 1; }; \
 	done
+	for lib in pip ensurepip setuptools pkg_resources wheel; do \
+		if out=$$(docker run --rm kanakku/api:$(IMAGE_TAG) /usr/local/bin/python3 -c "import $$lib" 2>&1); then \
+			echo "the base interpreter of kanakku/api:$(IMAGE_TAG) can import $$lib"; exit 1; \
+		fi; \
+		grep -q "ModuleNotFoundError: No module named '$$lib'" <<<"$$out" \
+			|| { echo "import $$lib failed for the wrong reason: $$out"; exit 1; }; \
+	done
+	pips="$$(docker run --rm kanakku/api:$(IMAGE_TAG) sh -c 'ls /usr/local/bin | grep -E "^pip" || true')"; \
+		test -z "$$pips" || { echo "kanakku/api:$(IMAGE_TAG) has pip commands: $$pips"; exit 1; }
+	docker run --rm kanakku/api:$(IMAGE_TAG) python -c "import alembic, uvicorn, kanakku"
+	docker run --rm kanakku/api:$(IMAGE_TAG) alembic --version
 	docker run --rm -e KANAKKU_HOSTNAME=kanakku.localhost -e KANAKKU_TLS_MODE=internal \
 		kanakku/caddy-web:$(IMAGE_TAG) caddy validate --config /etc/caddy/Caddyfile
 	test "$$(docker run --rm --entrypoint id kanakku/caddy-web:$(IMAGE_TAG) -u)" = 10002
