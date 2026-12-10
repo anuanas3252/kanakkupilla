@@ -1,13 +1,17 @@
 import { createRoute, createRouter, lazyRouteComponent } from "@tanstack/react-router";
+import { authenticatedRoute } from "../routes/_authenticated";
 import { signInRoute } from "../routes/auth/signIn";
 import { rootRoute } from "../routes/root";
+import { securityRoute } from "../routes/settings/security";
+import { todayRoute } from "../routes/today";
 import { queryClient } from "./queryClient";
 
 // The code-based route tree. The routes below are tuples, not AnyRoute[], so each route keeps its
 // own type and the registered router has typed `Link to`, `useNavigate` and search params.
 
-// The routes of the app. Each page area adds its routes here.
-const appRoutes = [signInRoute] as const;
+// The routes of the app. Each page area adds its routes here. The pages behind sign-in are the
+// children of the authenticated layout, which reads the session before any of them loads.
+const appRoutes = [authenticatedRoute.addChildren([todayRoute, securityRoute]), signInRoute] as const;
 
 function createDesignRoute() {
   return createRoute({
