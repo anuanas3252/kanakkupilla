@@ -101,7 +101,7 @@ Every change follows these rules. Rule IDs are permanent: they are never renumbe
 |--------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|
 | SR-22  | Render user, imported, OCR, and model text as plain text. No `dangerouslySetInnerHTML`. AI answers render Markdown through a sanitizer with raw HTML turned off. | ESLint rule, review |
 | SR-23  | No financial data, documents, or tokens in `localStorage`, `sessionStorage`, IndexedDB, Cache Storage, or URLs (FRE-06, FRE-04). | ESLint rule, storage inspection test (IT-18) |
-| SR-24  | Keep the CSP strict: no `unsafe-eval` and no third-party script origins. Bundle all assets.                                   | Header test                             |
+| SR-24  | Keep the CSP strict: no `unsafe-eval`, no inline `<style>` elements, and no third-party script origins. Bundle all assets.    | Header test, `check-style-injection`    |
 
 ### 3.7 AI
 

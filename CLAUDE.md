@@ -40,7 +40,8 @@ Run everything from the repository root with `make`. Run `make help` for the lis
 | `make build` | Builds `kanakku/api` and `kanakku/caddy-web`, then checks them |
 | `make scan` | Builds the images, then runs the dependency, static, secret, image, and licence scans (needs `gitleaks` and `trivy`) |
 | `make check-design-bundle` | Builds the web app for production and fails if `data-design-guide` is in the bundle (DS-20) |
-| `make ci` | Every gate in ARCHITECTURE §15 order: `check-gitignore`, `lint`, `lint-infra`, `typecheck`, `boundaries`, `test-unit`, `test-property`, `test-contract`, `test-int`, `scan`, `build`, `check-design-bundle`, `test-e2e`, then `infra/scripts/at_report.py`. It stops at the first failure |
+| `make check-style-injection` | Builds the web app for production and fails if the bundle can add a `<style>` element at runtime, which the CSP blocks (SR-24, ADR 0001) |
+| `make ci` | Every gate in ARCHITECTURE §15 order: `check-gitignore`, `lint`, `lint-infra`, `typecheck`, `boundaries`, `test-unit`, `test-property`, `test-contract`, `test-int`, `scan`, `build`, `check-design-bundle`, `check-style-injection`, `test-e2e`, then `infra/scripts/at_report.py`. It stops at the first failure |
 
 Tag every acceptance test with its ID: `@pytest.mark.at("AT-07")` in Python and `@AT-07` in the Playwright title. `backend/tests/acceptance_map.toml` lists which milestone owns each scenario. `make ci` fails when a scenario of a completed milestone has no tagged test.
 
