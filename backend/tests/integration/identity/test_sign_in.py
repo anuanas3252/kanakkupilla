@@ -44,6 +44,7 @@ from tests.integration.api_clients import (
     open_api_client,
     totp_code,
 )
+from tests.integration.harness import give_up_on_locks
 
 CSRF_KEY = derive_key(TEST_APP_KEY, b"csrf")
 FINGERPRINT_KEY = derive_key(TEST_APP_KEY, b"login-fingerprint")
@@ -500,6 +501,7 @@ def test_a_credential_change_during_sign_in_is_the_same_failure(
 
     def change_then_open(unit, opening):
         with migrator_engine.begin() as conn:
+            give_up_on_locks(conn)
             conn.execute(text("UPDATE identity.owners SET version = version + 1"))
         return real_open(unit, opening)
 

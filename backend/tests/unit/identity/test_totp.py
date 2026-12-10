@@ -9,11 +9,13 @@ import pyotp
 import pytest
 
 from kanakku.modules.identity.domain.totp import (
+    TOTP_ENROLMENT_TTL,
     TOTP_ISSUER,
     match_totp_step,
     new_totp_secret,
     provisioning_uri,
     totp_aad,
+    totp_enrolment_aad,
 )
 
 # The RFC 6238 Appendix B secret, the ASCII string 12345678901234567890 in base32.
@@ -32,6 +34,25 @@ def test_totp_aad_binds_the_secret_to_the_owner():
     owner_id = UUID("01900000-0000-7000-8000-00000000000a")
     assert totp_aad(owner_id) == owner_id.bytes + b"/totp"
     assert totp_aad(owner_id) != totp_aad(UUID("01900000-0000-7000-8000-00000000000b"))
+
+
+def test_totp_enrolment_aad_binds_a_pending_secret_to_its_owner_and_enrolment():
+    # Pinned bytes, as for `totp_aad`: a pending secret is sealed with this AAD, so
+    # it can never be opened as the owner's active secret or as another enrolment's.
+    owner_id = UUID("01900000-0000-7000-8000-00000000000a")
+    enrolment_id = UUID("01900000-0000-7000-8000-0000000000e1")
+    aad = totp_enrolment_aad(owner_id, enrolment_id)
+    assert aad == owner_id.bytes + b"/totp-enrolment/" + enrolment_id.bytes
+    others = {
+        totp_aad(owner_id),
+        totp_enrolment_aad(owner_id, UUID("01900000-0000-7000-8000-0000000000e2")),
+        totp_enrolment_aad(UUID("01900000-0000-7000-8000-00000000000b"), enrolment_id),
+    }
+    assert aad not in others
+
+
+def test_a_totp_enrolment_lasts_ten_minutes():
+    assert timedelta(minutes=10) == TOTP_ENROLMENT_TTL
 
 
 def test_issuer_is_kanakkupilla():

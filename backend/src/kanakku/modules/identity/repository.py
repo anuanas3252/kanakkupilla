@@ -8,10 +8,16 @@ else on those rows. Every value is a bound parameter with an explicit type (SR-0
 business rule lives here: the caller decides what to call and when.
 
 After sign-in the unit of work carries a principal, and row-level security scopes
-every statement to its owner. The session functions below also name the owner (and the
-session) in their `WHERE`, so a query still holds if the policy were ever wrong. They
-touch only what the role may change: `revoked_at` and `step_up_at` of a session, and
-`totp_last_step` of the owner (step-up uses a TOTP step up like sign-in does).
+every statement to its owner. The session and credential functions below also name the
+owner (and the session or enrolment) in their `WHERE`, so a query still holds if the
+policy were ever wrong. They touch only what the role may change: `revoked_at` and
+`step_up_at` of a session; the password hash, TOTP secret, last TOTP step and version
+of the owner; the owner's recovery codes; and TOTP enrolments.
+
+Lock order. Whatever locks the owner row does so before it locks any session row, as
+`identity.open_session` does: `lock_owner` comes first in a credential change, and
+`revoke_sessions` takes it itself. No transaction holds a session row lock and then
+waits for the owner row, so two of them cannot deadlock.
 
 Every function takes the open unit of work of the caller, which owns the transaction.
 """
@@ -22,9 +28,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 
+from kanakku.kernel.ids import new_id
 from kanakku.modules.identity import models
 from kanakku.modules.identity.errors import (
     CREDENTIALS_CHANGED,
@@ -120,6 +127,16 @@ class ListedSession:
     created_at: datetime
     last_seen_at: datetime
     user_agent_class: str
+
+
+@dataclass(frozen=True, slots=True)
+class TotpEnrolment:
+    """A TOTP enrolment of the owner: its sealed secret, its expiry, and whether a
+    confirm consumed it already."""
+
+    secret_ct: bytes = field(repr=False)
+    expires_at: datetime
+    consumed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,7 +352,10 @@ def revoke_sessions(
     """Revoke every session of `owner_id` that is not revoked yet, except `keep`.
 
     A session revoked earlier keeps its time and is not counted. Return the count.
+    It locks the owner row first (lock order), so it waits for a sign-in in flight and
+    then revokes the session that sign-in opened as well.
     """
+    lock_owner(unit, owner_id)
     sessions = models.sessions
     statement = update(sessions).where(
         sessions.c.owner_id == owner_id, sessions.c.revoked_at.is_(None)
@@ -413,3 +433,161 @@ def mark_step_up(
         .returning(sessions.c.id)
     )
     return result.first() is not None
+
+
+# --- Credential changes, under a principal --------------------------------------------
+
+
+def lock_owner(unit: UnitOfWork, owner_id: UUID) -> bool:
+    """Lock the owner row (`SELECT ... FOR UPDATE`). True if the owner exists.
+
+    This waits for any sign-in (`identity.open_session`), step-up write or credential
+    change of the owner in flight, and holds them off until the caller's transaction
+    ends. Take it before any session row (lock order).
+    """
+    owners = models.owners
+    row = unit.session.execute(
+        select(owners.c.id).where(owners.c.id == owner_id).with_for_update()
+    ).first()
+    return row is not None
+
+
+def lock_live_session(unit: UnitOfWork, *, owner_id: UUID, session_id: UUID) -> bool:
+    """Lock the unrevoked session `session_id` of `owner_id`. True if it is one.
+
+    A credential change calls it after `lock_owner`, so a session that a concurrent
+    sign-in or revocation ended cannot go on to change a credential.
+    """
+    sessions = models.sessions
+    row = unit.session.execute(
+        select(sessions.c.id)
+        .where(
+            sessions.c.id == session_id,
+            sessions.c.owner_id == owner_id,
+            sessions.c.revoked_at.is_(None),
+        )
+        .with_for_update()
+    ).first()
+    return row is not None
+
+
+def bump_version(unit: UnitOfWork, *, owner_id: UUID) -> int:
+    """Increment the owner's credential version and return the new one.
+
+    Every credential change calls it, so a sign-in or step-up that checked the old
+    credentials can no longer write (KP003, `advance_totp_step`).
+    """
+    owners = models.owners
+    version: int = unit.session.execute(
+        update(owners)
+        .where(owners.c.id == owner_id)
+        .values(version=owners.c.version + 1)
+        .returning(owners.c.version)
+    ).scalar_one()
+    return version
+
+
+def set_password_hash(unit: UnitOfWork, *, owner_id: UUID, password_hash: str) -> None:
+    """Store the owner's new password hash."""
+    owners = models.owners
+    unit.session.execute(
+        update(owners)
+        .where(owners.c.id == owner_id)
+        .values(password_hash=password_hash)
+    )
+
+
+def replace_recovery_codes(
+    unit: UnitOfWork, *, owner_id: UUID, code_hashes: Sequence[str], at: datetime
+) -> None:
+    """Delete every recovery code of the owner, used or not, and store `code_hashes`.
+
+    The new rows get ids in the order of `code_hashes`.
+    """
+    codes = models.recovery_codes
+    unit.session.execute(delete(codes).where(codes.c.owner_id == owner_id))
+    unit.session.execute(
+        insert(codes),
+        [
+            {
+                "id": new_id(),
+                "owner_id": owner_id,
+                "code_hash": code_hash,
+                "created_at": at,
+            }
+            for code_hash in code_hashes
+        ],
+    )
+
+
+def insert_totp_enrolment(
+    unit: UnitOfWork,
+    *,
+    enrolment_id: UUID,
+    owner_id: UUID,
+    secret_ct: bytes,
+    expires_at: datetime,
+) -> None:
+    """Store a pending enrolment with its sealed secret."""
+    unit.session.execute(
+        insert(models.totp_enrolments).values(
+            id=enrolment_id,
+            owner_id=owner_id,
+            secret_ct=secret_ct,
+            expires_at=expires_at,
+        )
+    )
+
+
+def own_totp_enrolment(
+    unit: UnitOfWork, *, owner_id: UUID, enrolment_id: UUID
+) -> TotpEnrolment | None:
+    """The enrolment `enrolment_id` of `owner_id`, or None. No row lock."""
+    enrolments = models.totp_enrolments
+    row = unit.session.execute(
+        select(
+            enrolments.c.secret_ct, enrolments.c.expires_at, enrolments.c.consumed_at
+        ).where(enrolments.c.id == enrolment_id, enrolments.c.owner_id == owner_id)
+    ).one_or_none()
+    if row is None:
+        return None
+    return TotpEnrolment(
+        secret_ct=bytes(row.secret_ct),
+        expires_at=_utc(row.expires_at),
+        consumed=row.consumed_at is not None,
+    )
+
+
+def consume_totp_enrolment(
+    unit: UnitOfWork, *, owner_id: UUID, enrolment_id: UUID, at: datetime
+) -> bool:
+    """Mark the enrolment consumed at `at`: True only if it was still pending.
+
+    Pending means not consumed and `at` before its expiry. The check and the write are
+    one statement, so one enrolment confirms at most once.
+    """
+    enrolments = models.totp_enrolments
+    result = unit.session.execute(
+        update(enrolments)
+        .where(
+            enrolments.c.id == enrolment_id,
+            enrolments.c.owner_id == owner_id,
+            enrolments.c.consumed_at.is_(None),
+            enrolments.c.expires_at > at,
+        )
+        .values(consumed_at=at)
+        .returning(enrolments.c.id)
+    )
+    return result.first() is not None
+
+
+def set_totp_secret(
+    unit: UnitOfWork, *, owner_id: UUID, secret_ct: bytes, step: int
+) -> None:
+    """Store the owner's new sealed TOTP secret, with `step` as its last used step."""
+    owners = models.owners
+    unit.session.execute(
+        update(owners)
+        .where(owners.c.id == owner_id)
+        .values(totp_secret_ct=secret_ct, totp_last_step=step)
+    )

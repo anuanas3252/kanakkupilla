@@ -5,8 +5,12 @@ model printed in a debugger or a traceback shows no password or code.
 
 The limits here are coarse caps that bound the work a request can cause. The rules
 themselves live in `domain`: a password longer than 1,024 characters after NFKC gets
-`too_long` from the sign-in or step-up command before Argon2 runs, and a login that
-breaks the login pattern fails like an unknown login.
+`too_long` from the sign-in or step-up command before Argon2 runs, a new password
+outside 12 to 1,024 characters after NFKC gets `too_short` or `too_long` from the
+password change, and a login that breaks the login pattern fails like an unknown login.
+
+`RecoveryCodesView` and `TotpEnrolmentView` carry secrets that the owner sees once:
+the routes send them with `Cache-Control: no-store`, and their `repr` hides them.
 """
 
 from datetime import datetime
@@ -102,4 +106,40 @@ class StepUpRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     password: str = Field(max_length=MAX_PASSWORD_INPUT, repr=False)
+    totp_code: str = Field(pattern=TOTP_CODE_PATTERN, repr=False)
+
+
+class PasswordChangeRequest(BaseModel):
+    """The new password. The current one was proved by the step-up."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_password: str = Field(max_length=MAX_PASSWORD_INPUT, repr=False)
+
+
+class RecoveryCodesView(BaseModel):
+    """The 10 new recovery codes, shown once. Only their hashes are stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    codes: list[str] = Field(repr=False)
+
+
+class TotpEnrolmentView(BaseModel):
+    """A pending TOTP enrolment: the new secret, shown once, as text and as the
+    `otpauth://` URI for a QR code, and when the enrolment expires."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enrolment_id: UUID
+    secret: str = Field(repr=False)
+    provisioning_uri: str = Field(repr=False)
+    expires_at: datetime
+
+
+class TotpConfirmRequest(BaseModel):
+    """A current code of the pending secret, which proves the authenticator holds it."""
+
+    model_config = ConfigDict(extra="forbid")
+
     totp_code: str = Field(pattern=TOTP_CODE_PATTERN, repr=False)

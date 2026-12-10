@@ -1,5 +1,5 @@
-"""Identity commands: sign-in (Task 18), the session commands (Task 19), and the admin
-part (Task 16).
+"""Identity commands: sign-in (Task 18), the session commands (Task 19), the credential
+changes (Task 20), and the admin part (Task 16).
 
 Sign-in
 -------
@@ -43,10 +43,11 @@ step on `identity.owners`.
 
 Lock order. `identity.open_session` locks the owner row and then the owner's sessions,
 and the gate's `resolve_session` runs in a transaction of its own. A command that
-holds a session row lock must never go on to update the owner row. `step_up` takes
-the owner row first (`advance_totp_step`) and the session row second; `sign_out` and
-`revoke_sessions` never touch the owner row. Each transaction is short, and no Argon2
-work runs inside one.
+holds a session row lock must never go on to wait for the owner row. `step_up` takes
+the owner row first (`advance_totp_step`) and the session row second;
+`revoke_sessions` locks the owner row before it revokes (the repository function does);
+`sign_out` touches one session row and never the owner row. Each transaction is short,
+and no Argon2 work runs inside one.
 
 `step_up` is sign-in's second half (password, then TOTP) for a session that exists:
 
@@ -68,6 +69,50 @@ work runs inside one.
    owner's `version` is no longer the one read in step 2), that is the same failure as
    a wrong code. If the session was revoked meanwhile, nothing is written and the
    answer is 401.
+
+Credential changes
+------------------
+`change_password`, `regenerate_recovery_codes`, `start_totp_enrolment`, and
+`confirm_totp_enrolment` run under the caller's principal; the routes let only a
+session that passed step-up in the last 5 minutes reach them (SR-32). The plain
+password, codes, secret and TOTP code are never logged, audited, or put in an error.
+
+A change that replaces a credential (all but `start_totp_enrolment`) runs in one
+transaction, in this order:
+
+1. Argon2 runs first, before the transaction opens, so no lock is held across it.
+2. `lock_owner`, then `lock_live_session` on the caller's own session (lock order:
+   owner row, then sessions). A session that a concurrent sign-in with a recovery code
+   or another change revoked meanwhile gets 401 and changes nothing.
+3. The credential is written, `owners.version` is incremented (a sign-in or step-up
+   that checked the old credentials then fails: KP003 or the step-up guard), every
+   other session of the owner is revoked (SEC-05), and the audit event is written:
+   `auth.password_changed`, `auth.recovery_codes_regenerated` or
+   `auth.totp_reenrolled`, with the count of revoked sessions.
+
+Two changes of one owner therefore run one after the other, never deadlock, and each
+increments the version.
+
+TOTP re-enrolment has two steps. `start_totp_enrolment` makes a new secret, stores it
+sealed with `totp_enrolment_aad` (never the owner's AAD) for `TOTP_ENROLMENT_TTL`, and
+audits `auth.totp_enrolment_started`; it changes no credential and ends no session.
+`confirm_totp_enrolment` proves that the authenticator holds the new secret:
+
+- An unknown enrolment, another owner's (RLS hides it), or one already confirmed is
+  404. An expired one (`now >= expires_at`) is 409 `enrolment_expired`. Neither checks
+  the code or counts as a failure.
+- The code is checked against the pending secret with the window of sign-in. Replay
+  protection belongs to a secret: the owner's `totp_last_step` was used by the OLD
+  secret, so it is not compared (a confirm in the step of the step-up is not a
+  replay). On success `totp_last_step` becomes the step the new secret matched, so a
+  sign-in with the new secret needs a code of a later step.
+- A wrong code is the same 401 `Sign-in failed.` as a failed step-up and counts for
+  the same throttle (recorded `stepup_failed`; a throttled confirm is 429 with
+  `Retry-After`, recorded `throttled`). The enrolment stays pending, so the owner can
+  try again until it expires.
+- On success the secret is sealed again with `totp_aad`, the enrolment is consumed
+  (only a pending one: one enrolment confirms once), and the change follows the
+  order above.
 
 Admin commands
 --------------
@@ -102,6 +147,7 @@ from kanakku.kernel.clock import Clock
 from kanakku.kernel.errors import (
     Conflict,
     FieldError,
+    NotFound,
     Unauthenticated,
     ValidationFailed,
 )
@@ -132,10 +178,12 @@ from kanakku.modules.identity.domain.throttle import (
     retry_after_seconds,
 )
 from kanakku.modules.identity.domain.totp import (
+    TOTP_ENROLMENT_TTL,
     match_totp_step,
     new_totp_secret,
     provisioning_uri,
     totp_aad,
+    totp_enrolment_aad,
 )
 from kanakku.modules.identity.errors import (
     SignInRefused,
@@ -143,9 +191,13 @@ from kanakku.modules.identity.errors import (
     too_many_attempts,
 )
 from kanakku.modules.identity.public.schemas import (
+    PasswordChangeRequest,
+    RecoveryCodesView,
     SessionView,
     SignInRequest,
     StepUpRequest,
+    TotpConfirmRequest,
+    TotpEnrolmentView,
 )
 from kanakku.modules.identity.repository import (
     FailureReason,
@@ -164,6 +216,10 @@ from kanakku.platform.telemetry.correlation import current_correlation_id
 
 # The longest maintenance reason. It matches the audit writer's limit on a detail text.
 MAX_REASON_LENGTH: Final = 200
+
+_NO_ENROLMENT: Final = "No pending TOTP enrolment has this ID."
+_ENROLMENT_EXPIRED: Final = "enrolment_expired"
+_ENROLMENT_EXPIRED_DETAIL: Final = "The TOTP enrolment has expired. Start a new one."
 
 _UNIQUE_VIOLATION: Final = "23505"
 _OWNER_EXISTS: Final = "owner_exists"
@@ -456,6 +512,204 @@ def step_up(deps: IdentityDeps, principal: Principal, req: StepUpRequest) -> Non
     # checked: the same failure as a wrong code.
     attempt.record_failure("stepup_failed")
     raise sign_in_failed()
+
+
+# --- Credential changes ---------------------------------------------------------------
+
+
+def _lock_for_change(unit: UnitOfWork, principal: Principal, session_id: UUID) -> None:
+    """Lock the owner row, then the caller's session row. 401 if either is gone."""
+    if not repository.lock_owner(unit, principal.owner_id):
+        raise Unauthenticated()
+    if not repository.lock_live_session(
+        unit, owner_id=principal.owner_id, session_id=session_id
+    ):
+        raise Unauthenticated()
+
+
+def _end_other_sessions(
+    unit: UnitOfWork, principal: Principal, session_id: UUID, at: datetime
+) -> int:
+    """Increment the credential version and revoke every other session of the owner.
+
+    Return how many sessions were revoked.
+    """
+    repository.bump_version(unit, owner_id=principal.owner_id)
+    return repository.revoke_sessions(
+        unit, owner_id=principal.owner_id, at=at, keep=session_id
+    )
+
+
+def change_password(
+    deps: IdentityDeps, principal: Principal, req: PasswordChangeRequest
+) -> None:
+    """Replace the owner's password and end every other session.
+
+    Raise `ValidationFailed` (`too_short`, `too_long`, `invalid_characters` at
+    `new_password`) before any Argon2 work, and `Unauthenticated` when the caller's
+    session ended meanwhile. See the module docstring.
+    """
+    validate_new_password(req.new_password, field="new_password")
+    session_id = session_id_of(principal)
+    # Argon2 runs before the transaction, so no lock is held across it.
+    password_hash = hash_password(req.new_password)
+    at = deps.clock.now()
+    with deps.uow(principal) as unit:
+        _lock_for_change(unit, principal, session_id)
+        repository.set_password_hash(
+            unit, owner_id=principal.owner_id, password_hash=password_hash
+        )
+        revoked = _end_other_sessions(unit, principal, session_id, at)
+        write_audit(
+            unit,
+            action="auth.password_changed",
+            object_type="identity.owner",
+            object_id=principal.owner_id,
+            details={"sessions_revoked": revoked},
+        )
+        unit.commit()
+
+
+def regenerate_recovery_codes(
+    deps: IdentityDeps, principal: Principal
+) -> RecoveryCodesView:
+    """Replace every recovery code of the owner with 10 new ones and return them.
+
+    The codes are shown once: only their Argon2id hashes are stored. Every other
+    session ends. Raise `Unauthenticated` when the caller's session ended meanwhile.
+    """
+    session_id = session_id_of(principal)
+    codes = new_recovery_codes()
+    # Argon2 runs before the transaction, so no lock is held across it.
+    code_hashes = [hash_recovery_code(code) for code in codes]
+    at = deps.clock.now()
+    with deps.uow(principal) as unit:
+        _lock_for_change(unit, principal, session_id)
+        repository.replace_recovery_codes(
+            unit, owner_id=principal.owner_id, code_hashes=code_hashes, at=at
+        )
+        revoked = _end_other_sessions(unit, principal, session_id, at)
+        write_audit(
+            unit,
+            action="auth.recovery_codes_regenerated",
+            object_type="identity.owner",
+            object_id=principal.owner_id,
+            details={"count": len(codes), "sessions_revoked": revoked},
+        )
+        unit.commit()
+    return RecoveryCodesView(codes=codes)
+
+
+def start_totp_enrolment(deps: IdentityDeps, principal: Principal) -> TotpEnrolmentView:
+    """Make a new TOTP secret and keep it pending until `confirm_totp_enrolment`.
+
+    The secret is returned once and stored only sealed, with `totp_enrolment_aad`.
+    Nothing else changes: the owner's secret, the version and the sessions stay.
+    """
+    session_id_of(principal)
+    owner_id = principal.owner_id
+    enrolment_id = new_id()
+    secret = new_totp_secret()
+    sealed = deps.sealer.seal(
+        secret.encode("ascii"), aad=totp_enrolment_aad(owner_id, enrolment_id)
+    )
+    expires_at = deps.clock.now() + TOTP_ENROLMENT_TTL
+    with deps.uow(principal) as unit:
+        credentials = repository.own_credentials(unit, owner_id)
+        if credentials is None:
+            raise Unauthenticated()
+        repository.insert_totp_enrolment(
+            unit,
+            enrolment_id=enrolment_id,
+            owner_id=owner_id,
+            secret_ct=sealed,
+            expires_at=expires_at,
+        )
+        write_audit(
+            unit,
+            action="auth.totp_enrolment_started",
+            object_type="identity.totp_enrolment",
+            object_id=enrolment_id,
+        )
+        unit.commit()
+    return TotpEnrolmentView(
+        enrolment_id=enrolment_id,
+        secret=secret,
+        provisioning_uri=provisioning_uri(secret, credentials.login),
+        expires_at=expires_at,
+    )
+
+
+def confirm_totp_enrolment(
+    deps: IdentityDeps,
+    principal: Principal,
+    enrolment_id: UUID,
+    req: TotpConfirmRequest,
+) -> None:
+    """Make the pending secret the owner's TOTP secret and end every other session.
+
+    Raise `NotFound` for an enrolment that is unknown, another owner's, or confirmed
+    already; `Conflict` (`enrolment_expired`) after `TOTP_ENROLMENT_TTL`;
+    `RateLimited` for a throttled attempt; `Unauthenticated("Sign-in failed.")` for a
+    wrong code (recorded); and a plain `Unauthenticated` when the caller's session
+    ended meanwhile. See the module docstring.
+    """
+    session_id = session_id_of(principal)
+    owner_id = principal.owner_id
+    at = deps.clock.now()
+    correlation_id = current_correlation_id()
+
+    with deps.uow(principal) as unit:
+        wait = _throttle_wait(unit, at)
+        credentials = repository.own_credentials(unit, owner_id)
+        enrolment = repository.own_totp_enrolment(
+            unit, owner_id=owner_id, enrolment_id=enrolment_id
+        )
+    if credentials is None:
+        raise Unauthenticated()
+    if enrolment is None or enrolment.consumed:
+        raise NotFound(_NO_ENROLMENT)
+    if at >= enrolment.expires_at:
+        raise Conflict(_ENROLMENT_EXPIRED_DETAIL, code=_ENROLMENT_EXPIRED)
+    attempt = _Attempt(
+        deps=deps,
+        at=at,
+        login_hash=login_fingerprint(credentials.login, deps.fingerprint_key),
+        correlation_id=correlation_id,
+        principal=principal,
+    )
+    if wait > 0:
+        attempt.record_failure("throttled")
+        raise too_many_attempts(wait)
+
+    secret = deps.sealer.open(
+        enrolment.secret_ct, aad=totp_enrolment_aad(owner_id, enrolment_id)
+    ).decode("ascii")
+    # Replay protection belongs to a secret: no code of the new one was used yet, and
+    # the owner's last step belongs to the old one, so it is not compared.
+    step = match_totp_step(secret, req.totp_code, now=at, last_used_step=None)
+    if step is None:
+        attempt.record_failure("stepup_failed")
+        raise sign_in_failed()
+    sealed = deps.sealer.seal(secret.encode("ascii"), aad=totp_aad(owner_id))
+
+    with deps.uow(principal) as unit:
+        _lock_for_change(unit, principal, session_id)
+        if not repository.consume_totp_enrolment(
+            unit, owner_id=owner_id, enrolment_id=enrolment_id, at=at
+        ):
+            # Another confirm of this enrolment won the race.
+            raise NotFound(_NO_ENROLMENT)
+        repository.set_totp_secret(unit, owner_id=owner_id, secret_ct=sealed, step=step)
+        revoked = _end_other_sessions(unit, principal, session_id, at)
+        write_audit(
+            unit,
+            action="auth.totp_reenrolled",
+            object_type="identity.totp_enrolment",
+            object_id=enrolment_id,
+            details={"sessions_revoked": revoked},
+        )
+        unit.commit()
 
 
 # --- Admin ----------------------------------------------------------------------------

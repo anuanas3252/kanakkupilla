@@ -3,10 +3,13 @@
 The code is SHA-1, 6 digits, with a 30-second step (RFC 6238). A code is accepted for
 the current step and one step either side. A step can be used once: the caller stores
 the step this module returns and passes it back as `last_used_step`.
+
+TOTP re-enrolment keeps a new secret pending for `TOTP_ENROLMENT_TTL`, sealed with
+`totp_enrolment_aad`, until a code of it confirms it.
 """
 
 import hmac
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
@@ -16,6 +19,8 @@ TOTP_ISSUER: Final = "Kanakkupilla"
 TOTP_STEP_SECONDS: Final = 30
 TOTP_DIGITS: Final = 6
 TOTP_SECRET_LENGTH: Final = 32  # base32 characters, which is 160 bits
+# How long a pending TOTP enrolment can be confirmed: `start <= now < start + TTL`.
+TOTP_ENROLMENT_TTL: Final = timedelta(minutes=10)
 
 _WINDOW: Final = (-1, 0, 1)
 
@@ -35,6 +40,18 @@ def totp_aad(owner_id: UUID) -> bytes:
     and TOTP re-enrolment open and re-seal with it, so the form lives here once.
     """
     return owner_id.bytes + b"/totp"
+
+
+def totp_enrolment_aad(owner_id: UUID, enrolment_id: UUID) -> bytes:
+    """Return the AAD that binds a PENDING secret to its owner and its enrolment.
+
+    `identity.totp_enrolments.secret_ct` is
+    `Sealer.seal(secret.encode("ascii"), aad=totp_enrolment_aad(owner_id, id))`. It
+    differs from `totp_aad`, so a pending secret can never be opened as the owner's
+    active one, nor as another enrolment's. Confirming opens it with this AAD and seals
+    the secret again with `totp_aad`.
+    """
+    return owner_id.bytes + b"/totp-enrolment/" + enrolment_id.bytes
 
 
 def provisioning_uri(secret: str, login: str) -> str:

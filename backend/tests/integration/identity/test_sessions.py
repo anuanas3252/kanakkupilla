@@ -50,7 +50,7 @@ from tests.integration.api_clients import (
     open_api_client,
     totp_code,
 )
-from tests.integration.harness import API_STATEMENT_TIMEOUT_MS
+from tests.integration.harness import API_STATEMENT_TIMEOUT_MS, give_up_on_locks
 
 SESSION = "/api/v1/auth/session"
 SIGN_OUT = "/api/v1/auth/sign-out"
@@ -1139,6 +1139,7 @@ def test_a_step_up_that_straddles_a_credential_change_fails(
 
     def change_then_write(unit, *, owner_id, step, expected_version):
         with migrator_engine.begin() as conn:
+            give_up_on_locks(conn)
             conn.execute(text("UPDATE identity.owners SET version = version + 1"))
         return real(
             unit, owner_id=owner_id, step=step, expected_version=expected_version
