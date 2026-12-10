@@ -6,7 +6,8 @@ import { router } from "./router";
 // Ends the session in this tab: forgets everything it holds for the owner, then goes to sign-in
 // with the page the owner was on. When forgetting fails, the error is reported (it is a bug in a
 // stream or a store) and the sign-out goes on, so the owner never stays on a page of the session.
-// The sign-in page is a route of a later task, so the path is pushed as a string for now.
+// The URL comes from signInUrl, which writes the redirect parameter only for a safe same-origin
+// path, already encoded, so it is pushed as a string.
 export function endSession(): void {
   const here = router.history.location.href;
   try {
