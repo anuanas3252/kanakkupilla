@@ -142,9 +142,35 @@ def test_the_routes_and_their_operation_ids(build):
         for method, operation in item.items()
     } == {
         ("/api/v1/auth/sign-in", "post", "signIn"),
+        ("/api/v1/auth/session", "get", "getSession"),
+        ("/api/v1/auth/sign-out", "post", "signOut"),
+        ("/api/v1/auth/sessions", "get", "listSessions"),
+        ("/api/v1/auth/sessions/revoke-all", "post", "revokeAllSessions"),
+        ("/api/v1/auth/step-up", "post", "stepUp"),
         ("/health/live", "get", "getHealthLive"),
         ("/health/ready", "get", "getHealthReady"),
     }
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        ("GET", "/api/v1/auth/session", 204),
+        ("POST", "/api/v1/auth/sign-out", 204),
+        ("GET", "/api/v1/auth/sessions", 200),
+        ("POST", "/api/v1/auth/sessions/revoke-all", 204),
+        ("POST", "/api/v1/auth/step-up", 204),
+    ],
+)
+def test_the_session_routes_document_their_success_and_problem_responses(
+    build, method, path, status
+):
+    operation = build().openapi()["paths"][path][method.lower()]
+    if method == "GET" and path.endswith("/session"):
+        status = 200
+    assert {str(status), "401", "422", "503"} <= set(operation["responses"])
+    if path.endswith("step-up"):
+        assert "429" in operation["responses"]
 
 
 def test_sign_in_documents_the_problem_responses(build):
@@ -199,6 +225,28 @@ def test_extra_routers_are_behind_the_gate(build):
     )
     assert response.status_code == 401
     assert response.json()["code"] == "unauthenticated"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v1/auth/session"),
+        ("POST", "/api/v1/auth/sign-out"),
+        ("GET", "/api/v1/auth/sessions"),
+        ("POST", "/api/v1/auth/sessions/revoke-all"),
+        ("POST", "/api/v1/auth/step-up"),
+    ],
+)
+def test_the_session_routes_are_behind_the_gate(build, method, path):
+    # No cookie, so the gate answers 401 before any route code or database call; with
+    # the wrong Origin, an unsafe method gets 403 first.
+    client = TestClient(build(), base_url=ORIGIN)
+    refused = client.request(method, path, headers={"Origin": ORIGIN})
+    assert refused.status_code == 401
+    assert refused.json()["code"] == "unauthenticated"
+    if method == "POST":
+        wrong = client.request(method, path, headers={"Origin": "https://evil.test"})
+        assert wrong.status_code == 403
 
 
 def test_slash_variants_of_sign_in_are_not_found(build):

@@ -5,8 +5,8 @@ model printed in a debugger or a traceback shows no password or code.
 
 The limits here are coarse caps that bound the work a request can cause. The rules
 themselves live in `domain`: a password longer than 1,024 characters after NFKC gets
-`too_long` from the sign-in command before Argon2 runs, and a login that breaks the
-login pattern fails like an unknown login.
+`too_long` from the sign-in or step-up command before Argon2 runs, and a login that
+breaks the login pattern fails like an unknown login.
 """
 
 from datetime import datetime
@@ -19,6 +19,8 @@ from pydantic_core import PydanticCustomError
 MAX_LOGIN_INPUT: Final = 128
 MAX_PASSWORD_INPUT: Final = 4096
 MAX_RECOVERY_CODE_INPUT: Final = 32
+# The longest page of the session list.
+MAX_SESSIONS_LISTED: Final = 100
 # ASCII digits only. In pydantic's regex engine `\d` also matches other scripts' digits.
 TOTP_CODE_PATTERN: Final = r"^[0-9]{6}$"
 
@@ -54,3 +56,50 @@ class SessionView(BaseModel):
     csrf_token: str
     absolute_expires_at: datetime
     step_up_valid_until: datetime | None
+
+
+class SessionListItem(BaseModel):
+    """One live session of the owner, as the session list shows it.
+
+    It holds no token and no token hash. `current` marks the session that sent the
+    request.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+    created_at: datetime
+    last_seen_at: datetime
+    user_agent_class: str
+    current: bool
+
+
+class SessionList(BaseModel):
+    """The owner's live sessions, newest `last_seen_at` first, at most 100."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[SessionListItem] = Field(max_length=MAX_SESSIONS_LISTED)
+
+
+class RevokeAllRequest(BaseModel):
+    """Revoke the owner's sessions. `keep_current=False` revokes the caller's as well.
+
+    The flag is a strict boolean: `"false"` or `0` is refused, not guessed at.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    keep_current: bool = Field(default=True, strict=True)
+
+
+class StepUpRequest(BaseModel):
+    """The password and a current TOTP code, to prove the owner is still there.
+
+    There is no recovery-code form: a recovery code is for signing in.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(max_length=MAX_PASSWORD_INPUT, repr=False)
+    totp_code: str = Field(pattern=TOTP_CODE_PATTERN, repr=False)
