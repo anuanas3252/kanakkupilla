@@ -7,9 +7,13 @@ services:
   postgres:
     # PostgreSQL 18.7 with pgvector, pinned by the multi-arch index digest of the pg18 tag.
     image: pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+    # Copies the secrets into the tmpfs /run/kanakku-secrets for the postgres user, then
+    # runs the image entrypoint (see infra/postgres/entrypoint.sh: on a native Docker
+    # Engine the postgres user cannot read the mounted secret files).
+    entrypoint: ["/usr/local/bin/kanakku-postgres-entrypoint"]
     command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=100"]
     environment:
-      POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password
+      POSTGRES_PASSWORD_FILE: /run/kanakku-secrets/pg_superuser_password
     secrets:
       - pg_superuser_password
       - pg_kanakku_migrator_password
@@ -21,8 +25,10 @@ services:
       - pg_kanakku_backup_password
     volumes:
       - ../postgres/init:/docker-entrypoint-initdb.d:ro
+      - ../postgres/entrypoint.sh:/usr/local/bin/kanakku-postgres-entrypoint:ro
     tmpfs:
       - /var/lib/postgresql
+      - /run/kanakku-secrets:size=1m
     ports:
       - "127.0.0.1:${KANAKKU_TEST_PG_PORT:-55432}:5432"
     healthcheck:
@@ -34,7 +40,8 @@ services:
       retries: 5
       start_period: 60s
       start_interval: 1s
-    # The entrypoint starts as root to prepare the data directory, then drops to postgres.
+    # The entrypoint starts as root to prepare the data directory and copy the secrets,
+    # then drops to postgres.
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     security_opt: ["no-new-privileges:true"]
