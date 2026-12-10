@@ -1,4 +1,5 @@
 import { createRoute, createRouter, lazyRouteComponent } from "@tanstack/react-router";
+import { signInRoute } from "../routes/auth/signIn";
 import { rootRoute } from "../routes/root";
 import { queryClient } from "./queryClient";
 
@@ -6,7 +7,7 @@ import { queryClient } from "./queryClient";
 // own type and the registered router has typed `Link to`, `useNavigate` and search params.
 
 // The routes of the app. Each page area adds its routes here.
-const appRoutes = [] as const;
+const appRoutes = [signInRoute] as const;
 
 function createDesignRoute() {
   return createRoute({

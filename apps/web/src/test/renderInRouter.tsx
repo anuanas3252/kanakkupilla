@@ -16,7 +16,8 @@ interface RenderInRouterOptions {
 }
 
 // Renders `ui` as the root layout of a small memory router, so components that use `Link` work.
-// It resolves once the router has loaded the starting location.
+// It resolves once the router has loaded the starting location, with the render result and the
+// router, so a test can read where a component sent the user.
 export async function renderInRouter(ui: ReactElement, { routes = ["/"], at = "/" }: RenderInRouterOptions = {}) {
   const rootRoute = createRootRoute({ component: () => ui });
   const children = routes.map((path) =>
@@ -32,5 +33,5 @@ export async function renderInRouter(ui: ReactElement, { routes = ["/"], at = "/
       throw new Error(`The router has not loaded ${at} yet.`);
     }
   });
-  return result;
+  return { ...result, router };
 }
