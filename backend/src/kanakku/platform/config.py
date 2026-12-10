@@ -9,7 +9,11 @@ from the process environment either.
 
 Nothing here puts a secret value into a repr, a string, or an error message.
 Pydantic hides the input of validation errors (`hide_input_in_errors`), because the
-input holds the secret file contents.
+input holds the secret file contents. That protects `str()` and `repr()` only:
+`ValidationError.errors()` still carries the raw input, so never log it (SR-20).
+
+A blank secret file is not a secret. A blank `db_password` fails validation, and a
+blank `app_encryption_key` counts as missing.
 """
 
 import os
@@ -32,7 +36,7 @@ SECRET_FIELDS: Final = frozenset({"db_password", "app_encryption_key"})
 
 _HTTPS: Final = "https://"
 _DNS_LABEL: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_PORT: Final = re.compile(r"[0-9]{1,5}")
+_PORT: Final = re.compile(r"[1-9][0-9]{0,4}")  # no leading zero
 _MAX_PORT: Final = 65535
 _DEFAULT_HTTPS_PORT: Final = 443
 
@@ -57,9 +61,13 @@ def _is_https_origin(value: str) -> bool:
         return True
     return (
         _PORT.fullmatch(port) is not None
-        and 1 <= int(port) <= _MAX_PORT
+        and int(port) <= _MAX_PORT
         and int(port) != _DEFAULT_HTTPS_PORT
     )
+
+
+def _is_blank(secret: SecretStr) -> bool:
+    return not secret.get_secret_value().strip()
 
 
 class Settings(BaseSettings):
@@ -83,6 +91,19 @@ class Settings(BaseSettings):
     # Zero would turn the timeout off.
     statement_timeout_ms: int = Field(default=5000, gt=0)
     alembic_dir: Path = Path("/app/alembic")
+
+    @field_validator("db_password")
+    @classmethod
+    def _db_password_is_not_blank(cls, value: SecretStr) -> SecretStr:
+        if _is_blank(value):
+            message = "db_password must not be blank"
+            raise ValueError(message)
+        return value
+
+    @field_validator("app_encryption_key")
+    @classmethod
+    def _blank_app_key_is_missing(cls, value: SecretStr | None) -> SecretStr | None:
+        return None if value is not None and _is_blank(value) else value
 
     @field_validator("public_origin")
     @classmethod
@@ -139,11 +160,12 @@ def load_settings(
 
 
 def require_app_key(settings: Settings) -> SecretStr:
-    """Return the app encryption key, or raise `ConfigError` when it is missing."""
-    if settings.app_encryption_key is None:
+    """Return the app encryption key. Raise `ConfigError` if missing or blank."""
+    key = settings.app_encryption_key
+    if key is None or _is_blank(key):
         message = "app_encryption_key is required"
         raise ConfigError(message)
-    return settings.app_encryption_key
+    return key
 
 
 def database_url(settings: Settings) -> URL:

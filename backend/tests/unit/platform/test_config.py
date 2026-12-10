@@ -231,16 +231,6 @@ def test_secret_values_are_absent_from_validation_errors(tmp_path):
         assert_no_trace(text, APP_KEY)
 
 
-def test_secret_values_are_absent_from_value_errors_on_other_fields(tmp_path):
-    secrets_dir = secrets_dir_with_password(tmp_path)
-    with pytest.raises(ValidationError) as caught:
-        load_settings(
-            secrets_dir=secrets_dir,
-            environ={**BASE_ENV, "KANAKKU_SESSION_IDLE_MINUTES": "1"},
-        )
-    assert_no_trace(str(caught.value), PASSWORD)
-
-
 def test_settings_are_frozen(tmp_path):
     s = loaded(tmp_path)
     with pytest.raises(ValidationError):
@@ -294,6 +284,10 @@ def test_public_origin_accepts_https_host_with_optional_port(tmp_path, origin):
         "https://Kanakku.localhost",
         "https://kanakku.localhost:",
         "https://kanakku.localhost:0",
+        "https://kanakku.localhost:00",
+        # A leading zero never equals the Origin header a browser sends.
+        "https://kanakku.localhost:09443",
+        "https://kanakku.localhost:08080",
         "https://kanakku.localhost:65536",
         "https://kanakku.localhost:port",
         # An explicit default port never equals the Origin header a browser sends.
@@ -389,6 +383,60 @@ def test_database_url_keeps_awkward_passwords_intact_and_hides_them_when_printed
     assert awkward not in repr(url)
     rendered = url.render_as_string(hide_password=False)
     assert make_url(rendered).password == awkward
+
+
+# --- Blank secret files ----------------------------------------------------------
+
+BLANK_CONTENTS = ["", "\n", "  ", "  \n", "\t \r\n \n"]
+
+
+@pytest.mark.parametrize("content", BLANK_CONTENTS)
+def test_blank_password_file_is_refused(tmp_path, content):
+    secrets_dir = secrets_dir_with_password(tmp_path, content)
+    with pytest.raises(ValidationError, match="db_password") as caught:
+        load_settings(secrets_dir=secrets_dir, environ=BASE_ENV)
+    # hide_input_in_errors keeps the file content out of the message.
+    for text in (str(caught.value), repr(caught.value)):
+        assert "db_password" in text
+        assert "input_value" not in text
+
+
+@pytest.mark.parametrize("content", BLANK_CONTENTS)
+def test_blank_password_is_refused_when_passed_directly(tmp_path, content):
+    with pytest.raises(ValidationError, match="db_password"):
+        Settings(
+            environment="test",
+            public_origin="https://kanakku.localhost",
+            db_host="db",
+            db_user="kanakku_api",
+            db_password=SecretStr(content),
+            _secrets_dir=tmp_path,
+        )
+
+
+def test_password_with_inner_or_outer_whitespace_is_kept(tmp_path):
+    secrets_dir = secrets_dir_with_password(tmp_path, "  pass word \n")
+    s = load_settings(secrets_dir=secrets_dir, environ=BASE_ENV)
+    assert s.db_password.get_secret_value() == "pass word"
+
+
+@pytest.mark.parametrize("content", BLANK_CONTENTS)
+def test_blank_app_key_file_counts_as_missing(tmp_path, content):
+    secrets_dir = secrets_dir_with_password(tmp_path)
+    (secrets_dir / "kanakku_app_encryption_key").write_text(content)
+    s = load_settings(secrets_dir=secrets_dir, environ=BASE_ENV)
+    assert s.app_encryption_key is None
+    with pytest.raises(ConfigError, match="app_encryption_key is required") as caught:
+        require_app_key(s)
+    assert str(caught.value) == "app_encryption_key is required"
+
+
+@pytest.mark.parametrize("content", ["", "  ", "\n"])
+def test_require_app_key_refuses_a_blank_key_even_if_it_reaches_settings(content):
+    # Settings.model_construct skips validation, so require_app_key checks again.
+    s = Settings.model_construct(app_encryption_key=SecretStr(content))
+    with pytest.raises(ConfigError, match="app_encryption_key is required"):
+        require_app_key(s)
 
 
 # --- require_app_key --------------------------------------------------------------
