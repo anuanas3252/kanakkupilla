@@ -1,0 +1,47 @@
+# Build context for infra/images/python-base and infra/images/caddy-web. Both build from the
+# repository root. This is a denylist: everything not listed here goes into the build context.
+# The images copy only backend/, apps/web/, the workspace manifests, and two files under infra/
+# (the Caddyfile and uvicorn-log.json). When you add a directory that holds secrets, notes, or
+# large output, add it here.
+
+# Version control and agent working files. Never needed, and they hold history and notes.
+.git
+.gitignore
+.superpowers
+.claude
+
+# Secrets and environment files (SR-10). Only *.example files are tracked, and no image needs them.
+infra/secrets
+infra/compose
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
+# Documents are not part of any image.
+documents
+
+# Other infrastructure that no image copies.
+infra/postgres
+infra/scripts
+
+# Rebuilt inside the images. Host copies would be wrong for the image platform.
+**/node_modules
+**/.pnpm-store
+**/.venv
+apps/web/dist
+apps/web/playwright-report
+apps/web/test-results
+
+# Caches and bytecode.
+**/__pycache__
+**/*.py[cod]
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/.hypothesis
+**/.coverage*
+**/htmlcov
+
+# Backend tests. The api image ships no tests, and the fixtures hold fake secrets.
+backend/tests

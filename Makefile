@@ -79,3 +79,36 @@ test-int: ## Start a fresh test stack, run the integration tests, then always re
 	trap '$(MAKE) --no-print-directory test-stack-down' EXIT; \
 	$(MAKE) --no-print-directory test-stack-up; \
 	$(UV_RUN) pytest tests/integration -n $(TEST_INT_WORKERS)
+
+# --- Images ---
+# kanakku/api is the python-base image with the api extra. kanakku/caddy-web is the web bundle
+# inside the Caddy image. Both build from the repository root, so .dockerignore applies.
+IMAGE_TAG ?= dev
+
+# The checks run after the build, so a green `make build` means:
+#   - the api image runs as uid 10001 and has no AI libraries (the ai extra is not installed)
+#     and no dev package (pytest comes only from the dev group, so it guards `--no-dev` now,
+#     while the ai extra is still empty);
+#   - the caddy-web image runs as uid 10002, starts with every capability dropped, a read-only
+#     root and no-new-privileges (the SR-30 flags), and its binary has no file capabilities;
+#   - the Caddyfile is valid.
+# Each import must fail with ModuleNotFoundError, so a broken image cannot pass by crashing.
+.PHONY: build
+build: ## Build the kanakku/api and kanakku/caddy-web images (tag IMAGE_TAG, default dev) and check them
+	docker build -f infra/images/python-base/Dockerfile --build-arg EXTRA=api -t kanakku/api:$(IMAGE_TAG) .
+	docker build -f infra/images/caddy-web/Dockerfile -t kanakku/caddy-web:$(IMAGE_TAG) .
+	test "$$(docker run --rm kanakku/api:$(IMAGE_TAG) id -u)" = 10001
+	for lib in langchain langgraph langfuse pytest; do \
+		if out=$$(docker run --rm kanakku/api:$(IMAGE_TAG) python -c "import $$lib" 2>&1); then \
+			echo "kanakku/api:$(IMAGE_TAG) can import $$lib"; exit 1; \
+		fi; \
+		grep -q "ModuleNotFoundError: No module named '$$lib'" <<<"$$out" \
+			|| { echo "import $$lib failed for the wrong reason: $$out"; exit 1; }; \
+	done
+	docker run --rm -e KANAKKU_HOSTNAME=kanakku.localhost -e KANAKKU_TLS_MODE=internal \
+		kanakku/caddy-web:$(IMAGE_TAG) caddy validate --config /etc/caddy/Caddyfile
+	test "$$(docker run --rm --entrypoint id kanakku/caddy-web:$(IMAGE_TAG) -u)" = 10002
+	docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+		kanakku/caddy-web:$(IMAGE_TAG) caddy version
+	caps="$$(docker run --rm kanakku/caddy-web:$(IMAGE_TAG) getcap /usr/bin/caddy)"; \
+		test -z "$$caps" || { echo "caddy has file capabilities: $$caps"; exit 1; }
