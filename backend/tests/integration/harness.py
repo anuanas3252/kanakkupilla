@@ -47,6 +47,9 @@ BACKUP: Final = "kanakku_backup"
 LOGIN_ROLES: Final = (MIGRATOR, *RUNTIME_ROLES, BACKUP)
 TEMPLATE_DB: Final = "kanakku_template"
 HARNESS_APPLICATION: Final = "kanakku-test-harness"
+# The API's statement timeout, the default of `Settings.statement_timeout_ms`. The
+# `api_uow` fixture opens its units of work with it.
+API_STATEMENT_TIMEOUT_MS: Final = 5000
 # xdist names workers gw0, gw1, ...; without xdist the id is "master".
 _WORKER_ID: Final = re.compile(r"[a-z0-9]{1,32}")
 # A lock wait that would hang the run fails it instead.
