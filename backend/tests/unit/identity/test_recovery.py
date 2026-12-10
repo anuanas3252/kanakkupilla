@@ -3,9 +3,11 @@ import re
 import argon2
 import pytest
 
+from kanakku.modules.identity.domain.passwords import DUMMY_HASH
 from kanakku.modules.identity.domain.recovery import (
     RECOVERY_CODE_COUNT,
     hash_recovery_code,
+    match_recovery_code,
     new_recovery_codes,
     normalize_recovery_code,
     verify_recovery_code,
@@ -152,3 +154,83 @@ def test_malformed_codes_never_reach_argon2(monkeypatch, stored):
 
 def test_generated_codes_match_the_stored_format():
     assert all(re.fullmatch(CODE_PATTERN, c) for c in new_recovery_codes(25))
+
+
+# --- match_recovery_code --------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def three_codes() -> list[tuple[str, str, str]]:
+    """Three (key, code, hash) triples. Hashing is slow, so the module shares them."""
+    codes = new_recovery_codes(3)
+    return [(f"id-{i}", code, hash_recovery_code(code)) for i, code in enumerate(codes)]
+
+
+@pytest.fixture
+def argon2_calls(monkeypatch) -> list[str]:
+    """Every hash that Argon2 verifies against, in order."""
+    calls: list[str] = []
+    real_verify = argon2.PasswordHasher.verify
+
+    def spy(self, hash, password):
+        calls.append(hash)
+        return real_verify(self, hash, password)
+
+    monkeypatch.setattr(argon2.PasswordHasher, "verify", spy)
+    return calls
+
+
+def candidates_of(three_codes) -> list[tuple[str, str]]:
+    return [(key, stored) for key, _, stored in three_codes]
+
+
+def test_match_recovery_code_returns_the_key_of_the_matching_hash(three_codes):
+    candidates = candidates_of(three_codes)
+    for key, code, _ in three_codes:
+        assert match_recovery_code(candidates, code) == key
+        assert match_recovery_code(candidates, code.upper().replace("-", " ")) == key
+
+
+def test_match_recovery_code_returns_none_for_a_wrong_or_malformed_code(three_codes):
+    candidates = candidates_of(three_codes)
+    assert match_recovery_code(candidates, new_recovery_codes(1)[0]) is None
+    assert match_recovery_code(candidates, "not a code") is None
+    assert match_recovery_code([], three_codes[0][1]) is None
+
+
+def test_match_recovery_code_does_the_same_work_whatever_matches(
+    three_codes, argon2_calls
+):
+    # Every candidate is verified, the list is padded with DUMMY_HASH up to
+    # RECOVERY_CODE_COUNT, and the loop never stops at a match. So the work shows
+    # neither which code matched, nor how many codes are left, nor whether the caller
+    # had any candidates at all (sign-in passes none when the password is wrong).
+    candidates = candidates_of(three_codes)
+    stored_hashes = [stored for _, _, stored in three_codes]
+    padding = [DUMMY_HASH] * (RECOVERY_CODE_COUNT - len(candidates))
+
+    assert match_recovery_code(candidates, three_codes[0][1]) == "id-0"
+    assert argon2_calls == [*stored_hashes, *padding]
+
+    argon2_calls.clear()
+    assert match_recovery_code(candidates, new_recovery_codes(1)[0]) is None
+    assert argon2_calls == [*stored_hashes, *padding]
+
+    argon2_calls.clear()
+    assert match_recovery_code([], three_codes[0][1]) is None
+    assert argon2_calls == [DUMMY_HASH] * RECOVERY_CODE_COUNT
+
+
+def test_match_recovery_code_verifies_every_candidate_beyond_the_count(argon2_calls):
+    code = new_recovery_codes(1)[0]
+    # DUMMY_HASH is a valid hash of nothing anybody holds, so no code matches it.
+    candidates = [(index, DUMMY_HASH) for index in range(RECOVERY_CODE_COUNT + 1)]
+    assert match_recovery_code(candidates, code) is None
+    assert len(argon2_calls) == RECOVERY_CODE_COUNT + 1
+
+
+def test_match_recovery_code_spends_no_argon2_on_a_malformed_code(
+    three_codes, argon2_calls
+):
+    assert match_recovery_code(candidates_of(three_codes), "x" * 32) is None
+    assert argon2_calls == []

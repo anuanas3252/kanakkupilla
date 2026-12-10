@@ -7,10 +7,13 @@ base32 alphabet (60 bits each). The store keeps only an Argon2id hash of each co
 import re
 import secrets
 import unicodedata
+from collections.abc import Sequence
 from typing import Final
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
+
+from kanakku.modules.identity.domain.passwords import DUMMY_HASH
 
 RECOVERY_CODE_COUNT: Final = 10
 
@@ -82,3 +85,22 @@ def verify_recovery_code(stored_hash: str, code: str) -> bool:
         return _HASHER.verify(stored_hash, canonical)
     except VerificationError, InvalidHashError:
         return False
+
+
+def match_recovery_code[K](candidates: Sequence[tuple[K, str]], code: str) -> K | None:
+    """Return the key of the `(key, stored_hash)` pair that `code` matches, or None.
+
+    The work is the same whatever the outcome. `code` is verified against every
+    candidate, and against `DUMMY_HASH` for each one missing up to
+    `RECOVERY_CODE_COUNT`, and a match does not end the loop. So the time taken shows
+    neither which code matched nor how many unused codes are left, and sign-in, which
+    passes no candidates when the password was wrong, takes as long either way. A
+    malformed code costs no Argon2 at all, whatever the candidates.
+    """
+    padding = max(0, RECOVERY_CODE_COUNT - len(candidates))
+    stored: list[tuple[K | None, str]] = [*candidates, *[(None, DUMMY_HASH)] * padding]
+    matched: K | None = None
+    for key, stored_hash in stored:
+        if verify_recovery_code(stored_hash, code) and matched is None:
+            matched = key
+    return matched

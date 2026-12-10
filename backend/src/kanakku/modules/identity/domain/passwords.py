@@ -38,6 +38,13 @@ def _rejected(field: str, code: str, message: str) -> ValidationFailed:
     return ValidationFailed(errors=[FieldError((field,), code, message)])
 
 
+def _check_not_too_long(normalized: str, field: str) -> None:
+    if len(normalized) > MAX_PASSWORD_LENGTH:
+        raise _rejected(
+            field, "too_long", f"Use at most {MAX_PASSWORD_LENGTH:,} characters."
+        )
+
+
 def validate_new_password(pw: str, *, field: str = "new_password") -> None:
     """Raise `ValidationFailed` unless the password meets the length rules after NFKC.
 
@@ -49,12 +56,19 @@ def validate_new_password(pw: str, *, field: str = "new_password") -> None:
         raise _rejected(
             field, "too_short", f"Use at least {MIN_PASSWORD_LENGTH} characters."
         )
-    if len(normalized) > MAX_PASSWORD_LENGTH:
-        raise _rejected(
-            field, "too_long", f"Use at most {MAX_PASSWORD_LENGTH:,} characters."
-        )
+    _check_not_too_long(normalized, field)
     if not _can_encode(normalized):
         raise _rejected(field, "invalid_characters", "Use only valid characters.")
+
+
+def validate_password_length(pw: str, *, field: str = "password") -> None:
+    """Raise `ValidationFailed` (`too_long`) for a password over the limit after NFKC.
+
+    Sign-in runs this before Argon2, so an oversized password gets a 422 and costs no
+    hash. It checks only the upper limit: a short password cannot be the owner's, so it
+    fails the password check like any other wrong one.
+    """
+    _check_not_too_long(normalize_password(pw), field)
 
 
 def hash_password(pw: str) -> str:
