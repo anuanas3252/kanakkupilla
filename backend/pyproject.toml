@@ -61,6 +61,11 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "BLE", "PL"
 # Tests assert, use fixed fake secrets, magic numbers, naive literal datetimes, and many fixtures.
 "tests/**/*.py" = ["S101", "S105", "S106", "PLR2004", "DTZ001", "PLR0913"]
 
+[tool.ruff.lint.isort]
+# backend/alembic/ holds the migrations. Without this, isort takes it for a first-party
+# package and sorts `from alembic import ...` among the kanakku imports.
+known-third-party = ["alembic"]
+
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]

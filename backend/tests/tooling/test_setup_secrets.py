@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import setup_secrets
 
+from kanakku.platform.security.crypto import parse_key_ring
+
 ROLES = ("migrator", "api", "ai", "indexer", "worker", "dispatcher", "backup")
 PASSWORD_FILES = frozenset(
     {"pg_superuser_password", *(f"pg_kanakku_{role}_password" for role in ROLES)}
@@ -120,14 +122,10 @@ def test_key_file_holds_one_version_1_key_of_32_bytes(tmp_path):
 
 
 def test_key_file_parses_as_key_ring(tmp_path):
-    # Task 7 owns parse_key_ring. Until its branch merges, this test skips.
-    crypto = pytest.importorskip(
-        "kanakku.platform.security.crypto", reason="parse_key_ring arrives with Task 7"
-    )
     _run(tmp_path)
 
     text = (tmp_path / "test" / "app_encryption_key").read_text(encoding="ascii")
-    keys, current_version = crypto.parse_key_ring(text)
+    keys, current_version = parse_key_ring(text)
 
     assert current_version == 1
     assert set(keys) == {1}
