@@ -55,3 +55,19 @@ test-stack-up: ## Start the test database and wait until it is healthy (needs se
 
 test-stack-down: ## Stop the test database and delete its data
 	$(TEST_COMPOSE) down -v
+
+# --- Integration tests ---
+# Each pytest-xdist worker clones its own database from a migrated template (TEST 4.1).
+# The test PostgreSQL has mem_limit 1g and max_connections 100, and Docker's memory is
+# shared with other projects on the host, so the default is 2 workers. Raise it with
+# make test-int TEST_INT_WORKERS=auto.
+TEST_INT_WORKERS ?= 2
+
+# The EXIT trap removes the stack whatever happens after `up` starts (a failed start,
+# failed tests, or Ctrl-C), and bash keeps the exit status of the failed step.
+.PHONY: test-int
+test-int: ## Start a fresh test stack, run the integration tests, then always remove the stack
+	$(MAKE) --no-print-directory setup-secrets ENV=test
+	trap '$(MAKE) --no-print-directory test-stack-down' EXIT; \
+	$(MAKE) --no-print-directory test-stack-up; \
+	$(UV_RUN) pytest tests/integration -n $(TEST_INT_WORKERS)

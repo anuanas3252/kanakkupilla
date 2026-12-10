@@ -12,6 +12,15 @@
 set -euo pipefail
 
 readonly SECRETS_DIR=/run/secrets
+# Steps 5 to 7, shared with the integration harness. BASH_SOURCE works whether the
+# entrypoint runs this file or sources it.
+DATABASE_ACL_SQL="$(dirname "${BASH_SOURCE[0]}")/sql/database-acl.sql"
+readonly DATABASE_ACL_SQL
+# Fail before any change, not after the roles and the database exist.
+if [[ ! -r $DATABASE_ACL_SQL ]]; then
+  echo "10-roles.sh: cannot read $DATABASE_ACL_SQL as uid $(id -u)" >&2
+  exit 1
+fi
 
 # Print the content of one secret file. Fail if it is missing, unreadable, or empty:
 # an empty password would leave the role without one.
@@ -105,21 +114,13 @@ GRANT pg_read_all_data TO kanakku_backup;
 SQL
 
 # 4. The database, owned by the migrator.
-# 5. Nobody connects by default.
-# 6. Each of the seven roles may connect.
 # CREATE DATABASE cannot run inside a transaction, so this session autocommits.
 run_sql postgres <<'SQL'
 CREATE DATABASE kanakku OWNER kanakku_migrator;
-REVOKE ALL ON DATABASE kanakku FROM PUBLIC;
-GRANT CONNECT ON DATABASE kanakku TO
-  kanakku_migrator, kanakku_api, kanakku_ai, kanakku_indexer,
-  kanakku_worker, kanakku_dispatcher, kanakku_backup;
 SQL
 
+# 5. Nobody connects by default.
+# 6. Each of the seven roles may connect.
 # 7. Only the runtime roles may use the public schema, which holds the vector type.
-# The migrator owns the schema through pg_database_owner.
-run_sql kanakku --single-transaction <<'SQL'
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO
-  kanakku_api, kanakku_ai, kanakku_indexer, kanakku_worker, kanakku_dispatcher;
-SQL
+# The integration harness applies the same file to its test databases.
+run_sql kanakku --single-transaction <"$DATABASE_ACL_SQL"
