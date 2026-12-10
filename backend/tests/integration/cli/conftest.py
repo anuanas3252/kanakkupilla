@@ -8,6 +8,7 @@ code and what the command wrote, so a test checks the whole path from the argume
 """
 
 import base64
+import contextvars
 import io
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -67,7 +68,10 @@ def run_cli(
         monkeypatch.setattr(cli, "load_settings", lambda: settings)
         if stdin is not None:
             monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
-        code = cli.main(list(argv))
+        # A command stores the correlation ID it generates in its context, which is the
+        # whole process for the real CLI. Here it gets a copy of the test's context, so
+        # the ID does not stay in the worker's main context for the tests after it.
+        code = contextvars.copy_context().run(cli.main, list(argv))
         captured = capsys.readouterr()
         return CliRun(code=code, out=captured.out, err=captured.err)
 
