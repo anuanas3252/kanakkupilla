@@ -21,7 +21,6 @@ import {
   StatusBadge,
   type StatusKey,
   toast,
-  Toaster,
 } from "@/shared/ui";
 
 // DESIGN 16: the style guide shows every token and component with sample data. This page is
@@ -292,7 +291,9 @@ export function DesignPage() {
             Show error toast
           </Button>
         </div>
-        <Toaster />
+        <p className="max-w-[72ch] text-caption text-muted-foreground">
+          The app mounts one Toaster in its providers. A page raises a toast with <code>toast</code>.
+        </p>
       </Section>
 
       <Section title="StatusBadge">

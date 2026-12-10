@@ -42,10 +42,13 @@ export interface ButtonProps extends ComponentProps<"button">, VariantProps<type
   asChild?: boolean;
 }
 
-export function Button({ className, variant, size, asChild = false, ...props }: ButtonProps) {
+export function Button({ className, variant, size, asChild = false, type, ...props }: ButtonProps) {
   const Component = asChild ? Slot : "button";
   return (
     <Component
+      // A native button inside a form submits it by default. Say so only when the caller asks. An
+      // asChild button renders another element, such as a link, which has no such type.
+      type={asChild ? type : (type ?? "button")}
       data-variant={variant ?? "primary"}
       className={cn(buttonVariants({ variant, size }), className)}
       {...props}

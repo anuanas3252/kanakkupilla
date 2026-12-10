@@ -61,4 +61,12 @@ describe("DesignPage", () => {
     // Five variants at three sizes.
     expect(container.querySelectorAll("[data-variant]").length).toBeGreaterThanOrEqual(15);
   });
+
+  it("mounts no Toaster of its own, because the providers mount the one Toaster", async () => {
+    await renderInRouter(<DesignPage />);
+
+    expect(screen.getByRole("heading", { level: 2, name: "Toaster" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show success toast" })).toBeVisible();
+    expect(document.querySelectorAll('section[aria-label^="Notifications"]')).toHaveLength(0);
+  });
 });

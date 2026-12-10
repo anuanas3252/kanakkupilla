@@ -22,11 +22,18 @@ RUN corepack enable
 # Dependencies first, so this layer is reused until a manifest, the lockfile or a patch changes.
 # pnpm-workspace.yaml lists the pnpm patches (ADR 0001), and `pnpm install` stops with
 # ERR_PNPM_PATCH_NOT_FOUND when a listed file is missing, so patches/ is copied before it.
+# The web app imports the shared packages under packages/ (workspace:*). The install links them,
+# so it needs the manifest of every workspace package. A COPY with a wildcard would flatten the
+# paths, so each manifest has its own line: a new package under packages/ adds one here (a test
+# in backend/tests/tooling/test_docker_context.py fails until it does).
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
+COPY packages/api-client/package.json ./packages/api-client/package.json
 RUN pnpm install --frozen-lockfile
 
+# The sources come after the install, so a code change does not reinstall the dependencies.
+COPY packages ./packages
 COPY apps/web ./apps/web
 RUN pnpm --filter web build
 

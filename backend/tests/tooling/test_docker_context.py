@@ -194,3 +194,98 @@ def test_dockerignore_keeps_the_patches_in_the_build_context():
     for path in patch_files(WORKSPACE.read_text(encoding="utf-8")):
         assert not is_ignored(ignore, path), path
         assert not is_ignored(ignore, PurePosixPath(path).parts[0]), path
+
+
+# --- shared packages under packages/ (the web app imports @kanakku/api-client) ---
+
+PACKAGES = REPO_ROOT / "packages"
+
+
+def copy_sources(dockerfile_text: str) -> list[tuple[int, list[str]]]:
+    """Return the index and the source arguments of each COPY from the build context."""
+    copies: list[tuple[int, list[str]]] = []
+    for index, instruction in enumerate(_instructions(dockerfile_text)):
+        words = instruction.split()
+        if words[0].upper() != "COPY" or any(w.startswith("--from") for w in words):
+            continue
+        args = [word for word in words[1:] if not word.startswith("--")]
+        copies.append((index, [a.removeprefix("./").rstrip("/") for a in args[:-1]]))
+    return copies
+
+
+def instruction_index(dockerfile_text: str, pattern: str) -> int:
+    """Return the index of the first instruction that matches `pattern`."""
+    for index, instruction in enumerate(_instructions(dockerfile_text)):
+        if re.search(pattern, instruction):
+            return index
+    raise AssertionError(f"no instruction matches {pattern!r}")
+
+
+def workspace_packages() -> list[str]:
+    """Return the directory names under packages/ that hold a package.json."""
+    return sorted(p.parent.name for p in PACKAGES.glob("*/package.json"))
+
+
+def test_the_helpers_find_the_copies_and_the_instructions():
+    text = (
+        "FROM x\nCOPY a.json ./\n"
+        "COPY --chmod=0644 packages/p/package.json ./packages/p/package.json\n"
+        "COPY --from=web /x /y\nRUN pnpm install\nCOPY packages ./packages\n"
+    )
+
+    assert copy_sources(text) == [
+        (1, ["a.json"]),
+        (2, ["packages/p/package.json"]),
+        (5, ["packages"]),
+    ]
+    assert instruction_index(text, r"\bpnpm install\b") == 4
+    with pytest.raises(AssertionError):
+        instruction_index(text, r"nothing like this")
+
+
+def test_the_repository_has_a_shared_web_package():
+    """The web app depends on @kanakku/api-client, so the image build must carry it."""
+    assert "api-client" in workspace_packages()
+
+
+def test_the_caddy_web_build_copies_each_package_manifest_before_it_installs():
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    install = instruction_index(dockerfile, r"\bpnpm install\b")
+    copies = copy_sources(dockerfile)
+
+    for name in workspace_packages():
+        manifest = f"packages/{name}/package.json"
+        assert any(
+            index < install and manifest in sources for index, sources in copies
+        ), (
+            f"{DOCKERFILE.name} must COPY {manifest} before `pnpm install`, "
+            "or pnpm cannot link the workspace package"
+        )
+
+
+def test_the_caddy_web_build_copies_the_package_sources_before_it_builds():
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    install = instruction_index(dockerfile, r"\bpnpm install\b")
+    build = instruction_index(dockerfile, r"\bpnpm .*\bbuild\b")
+    copies = copy_sources(dockerfile)
+
+    assert install < build
+    for name in workspace_packages():
+        assert any(
+            install < index < build and {"packages", f"packages/{name}"} & set(sources)
+            for index, sources in copies
+        ), (
+            f"{DOCKERFILE.name} must COPY packages/{name} after `pnpm install` "
+            "and before the web build"
+        )
+
+
+def test_dockerignore_keeps_the_package_sources_in_the_build_context():
+    ignore = DOCKERIGNORE.read_text(encoding="utf-8")
+    for name in workspace_packages():
+        for path in (
+            f"packages/{name}/package.json",
+            f"packages/{name}/src/index.ts",
+            f"packages/{name}/src/generated/sdk.gen.ts",
+        ):
+            assert not is_ignored(ignore, path), path
