@@ -15,6 +15,7 @@ they hold a transaction open at a chosen point and wait until PostgreSQL shows t
 side blocked (`pg_blocking_pids`), so the interleaving is deterministic.
 """
 
+import contextvars
 import dataclasses
 import re
 import secrets
@@ -950,7 +951,12 @@ def change_credential(
         return lambda: commands.change_password(deps, principal, request)
     if name == "recovery-codes":
         return lambda: commands.regenerate_recovery_codes(deps, principal)
-    view = commands.start_totp_enrolment(deps, principal)
+    # The command stores the correlation ID it generates in its context. It runs in a
+    # copy of the test's context, so the ID does not stay in the worker's main context
+    # for the tests after this one. The other changes run inside the sign-in request,
+    # on the server's thread, and `confirm` does too.
+    start = commands.start_totp_enrolment
+    view = contextvars.copy_context().run(start, deps, principal)
 
     def confirm() -> None:
         code = code_at(view.secret, clock, -TOTP_STEP)
