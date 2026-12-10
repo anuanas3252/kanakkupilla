@@ -56,7 +56,7 @@ Every change follows these rules. Rule IDs are permanent: they are never renumbe
 | SR-02  | Every owned table has `owner_id`, `ENABLE` and `FORCE ROW LEVEL SECURITY`, and its policy, all in the migration that creates it (AD-02). The policy is `owner_isolation`: `USING (owner_id = NULLIF(current_setting('app.owner_id', true), '')::uuid)`, with the same expression as `WITH CHECK`. `NULLIF` makes an empty setting, which a pooled connection keeps after its transaction, match no row instead of raising a cast error. Write it only through `apply_owner_rls` (ARCHITECTURE 7.8). | CI test that fails on any owned table without forced RLS and this exact policy |
 | SR-03  | Routes require authentication by default. Public routes (sign-in, health) are an explicit allowlist in `platform/web`.        | Route inventory test                    |
 | SR-04  | A missing record and another owner's record return the same `404`. Never return `403` in a way that reveals a record exists. | Integration tests                       |
-| SR-05  | Every state-changing request passes the CSRF token and `Origin` checks in shared middleware. No route opts out (SEC-06).      | Middleware test, route inventory test   |
+| SR-05  | Every state-changing request passes the CSRF token and `Origin` checks in the shared gate (`platform/web/gate.py`, a FastAPI dependency that `create_app` puts on every router). No route opts out (SEC-06). A route that is not a FastAPI `APIRoute` would skip the gate, so the route inventory test refuses one. | Gate tests, route inventory test        |
 | SR-32  | Step-up authentication (password and TOTP) for export, provider approval, MFA or recovery change, restore, and `erase-instance`. | Integration tests                    |
 
 ### 3.2 Database

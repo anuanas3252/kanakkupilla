@@ -330,7 +330,7 @@ The contracts live in `[tool.importlinter]` of `backend/pyproject.toml`. There i
 | Schedules and occurrences    | `platform/schedules/`           | planning, notifications, maintenance         |
 | Outbound HTTP (timeouts, retries, circuit breaker, host allowlist) | `platform/http/` | FX, push, inference, ClamAV |
 | Object storage client        | `platform/storage/`             | documents, imports, exports, backup          |
-| Session validation, CSRF, Origin, rate limits | `platform/security/`   | api, ai                                      |
+| Session validation, CSRF, Origin, rate limits | `platform/security/` (session, CSRF) and `platform/web/gate.py` (the gate) | api, ai |
 | App factory, error handlers, pagination, ETag | `platform/web/`        | api, ai                                      |
 | Audit writer                 | `platform/audit/`               | All commands                                 |
 | Logging, metrics, correlation IDs | `platform/telemetry/`      | All                                          |
@@ -902,7 +902,15 @@ The home machine opens no inbound port to the internet in either phase.
 - **CSRF.**
   - A token bound to the session, sent in the `X-CSRF-Token` header. It is `base64url(HMAC-SHA256(csrf key, session token))` without padding. The server stores nothing for it and compares in constant time. The csrf key is the app-key subkey with the label `csrf` (Section 11.5).
   - `Origin` must equal the configured origin on every state-changing request (SEC-06).
-- **The gate.** One dependency (`platform/web/gate.py`) runs in front of every route except the health routes. For each request it checks, in this order: (1) `Origin` on an unsafe method, which applies to public routes too; (2) the public-route allowlist, which needs no session, and maintenance mode still applies to its unsafe methods (`PUBLIC_ROUTES` holds `POST /api/v1/auth/sign-in`, `GET /health/live`, and `GET /health/ready`; the two health routers are included without the gate, so in practice only sign-in passes this step); (3) the session cookie; (4) the session itself, where a missing, unknown, revoked, idle, or expired session all give the same `401`; (5) the CSRF token on an unsafe method; (6) maintenance mode on an unsafe method, except `POST /api/v1/auth/sign-out`. A route is public by its method and its route template, never by the URL path that the client sent.
+- **The gate.** One dependency (`platform/web/gate.py`) runs in front of every route except the health routers. For each request it runs these checks in order, and the first failure ends the request:
+  1. `Origin` must equal the configured origin on an unsafe method. This applies to public routes too.
+  2. A public route needs no session. `PUBLIC_ROUTES` holds `POST /api/v1/auth/sign-in`, `GET /health/live`, and `GET /health/ready`. The two health routers skip the gate, so in practice only sign-in passes through this step. Maintenance mode still blocks its unsafe methods.
+  3. Any other route needs the session cookie.
+  4. The cookie must name a valid session. A missing, unknown, revoked, idle, or expired session all give the same `401`.
+  5. An unsafe method needs the CSRF token.
+  6. In maintenance mode an unsafe method gets `503`, except `POST /api/v1/auth/sign-out`.
+
+  A route is public by its method and its route template, never by the URL path that the client sent.
 - **Throttling.** Every failed sign-in or step-up in the last 15 minutes counts, whatever login was typed. The first 5 failures cost nothing. Failure 6 waits 1 second, and the wait doubles with each further failure, up to 900 seconds. The count lives in PostgreSQL (`identity.signin_attempts`, which stores a keyed hash of the login, never the text). A throttled attempt gets `429` with `Retry-After`, and it is audited but not counted. M0 writes an audit event for each failure. The security notice that PRD NOT-04 asks for arrives with the notifications module in M2 (DELIVERY Appendix C) (AD-17, SEC-07).
 
 ### 11.3 Authorization
@@ -1166,7 +1174,7 @@ The move is a restore drill (RCV-13):
 | `backend/tests/unit`           | pytest; no database, network, or model calls               | UT-01, UT-03 to UT-06, UT-08, UT-09        |
 | `backend/tests/property`       | Hypothesis                                                 | UT-07, money, FX, recurrence               |
 | `backend/tests/integration`    | pytest against `compose.test.yaml`: real PostgreSQL, Redis, Celery, SeaweedFS | IT-01 to IT-05, IT-07, IT-11 to IT-13, IT-17, IT-19, IT-20, IT-24, IT-25 |
-| `backend/tests/contract`       | OpenAPI snapshot, client regeneration diff, Schemathesis   | CON-08, IT-19                              |
+| `backend/tests/contract`       | OpenAPI snapshot. The client regeneration diff runs in `make test-contract`. The Schemathesis run needs the database, so it lives in `backend/tests/integration/api` | CON-08, IT-19 |
 | `backend/tests/ai_eval`        | Versioned synthetic sets, fake and local models            | Section 11.8 of the PRD, IT-06, IT-21, IT-22 |
 | `backend/tests/recovery`       | Backup and restore drills (scheduled, not every commit)    | IT-15, IT-16, IT-23                        |
 | `apps/web` (unit and e2e)      | Vitest, RTL, Playwright, axe-core                          | UT-02, IT-08, IT-09, IT-14, IT-18, IT-26   |
@@ -1188,7 +1196,7 @@ The move is a restore drill (RCV-13):
 8. Image build.
 9. End-to-end tests.
 
-`make ci` runs the same gates locally. No commands exist yet. This section defines the targets the code must provide.
+`make ci` runs the same gates locally, and the `ci` target of the `Makefile` holds the exact order. It adds `check-gitignore`, `lint-infra` (the Compose policy, SR-30), `check-design-bundle` (DS-20), `check-style-injection` (SR-24), and the acceptance-coverage report (`infra/scripts/at_report.py`). `.github/workflows/ci.yml` runs the same gates as four jobs: `checks`, `integration`, `security`, and `e2e`.
 
 ## 16. Build Order
 
