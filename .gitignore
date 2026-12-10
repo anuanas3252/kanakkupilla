@@ -14,8 +14,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -153,7 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
+/env/
 venv/
 ENV/
 env.bak/
@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Kanakkupilla: secrets and environment files (only *.example files are tracked)
+infra/secrets/
+infra/compose/env/*.env
+
+# Kanakkupilla: web build and test output
+node_modules/
+apps/web/dist/
+apps/web/playwright-report/
+apps/web/test-results/
+.pnpm-store/
