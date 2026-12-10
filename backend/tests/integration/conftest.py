@@ -13,7 +13,9 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import URL
 
 from kanakku.platform.db.engine import create_db_engine
+from kanakku.platform.db.uow import UowFactory, make_uow_factory
 from tests.integration.harness import (
+    API_STATEMENT_TIMEOUT_MS,
     MIGRATOR,
     admin_url,
     build_template,
@@ -89,6 +91,15 @@ def migrator_engine(engine_for: Callable[[str], Engine]) -> Engine:
 def api_engine(engine_for: Callable[[str], Engine]) -> Engine:
     """The kanakku_api engine."""
     return engine_for("kanakku_api")
+
+
+@pytest.fixture(scope="session")
+def api_uow(api_engine: Engine) -> UowFactory:
+    """Units of work on the kanakku_api engine, as the API opens them (Task 11).
+
+    Call it with a principal from `tests.factories.principals`, or with None.
+    """
+    return make_uow_factory(api_engine, statement_timeout_ms=API_STATEMENT_TIMEOUT_MS)
 
 
 @pytest.fixture(autouse=True)
