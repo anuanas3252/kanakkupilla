@@ -77,8 +77,6 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 # ARCHITECTURE 6.3 boundaries. tests/architecture/test_contracts.py proves each contract fires.
-# The identity layers contract (rule 4) arrives with the identity module in Task 14:
-# import-linter rejects a missing container even when every layer is optional.
 [tool.importlinter]
 root_package = "kanakku"
 include_external_packages = true
@@ -116,3 +114,19 @@ name = "outbound HTTP only through platform/http (SR-18)"
 type = "forbidden"
 source_modules = ["kanakku"]
 forbidden_modules = ["httpx", "requests"]
+
+# Rule 4: inside a module, layers point downward. Every layer is in parentheses, which makes
+# it optional, so a module that has no `tasks.py` or `queries.py` yet still passes. The
+# container must exist, so each module that adopts this layout adds itself to `containers`.
+# `public.commands` and `public.queries` sit in the top layer because they only re-export.
+[[tool.importlinter.contracts]]
+id = "identity-layers"
+name = "identity layers point downward (rule 4)"
+type = "layers"
+containers = ["kanakku.modules.identity"]
+layers = [
+    "(router) | (public.commands) | (public.queries)",
+    "(commands) | (queries) | (tasks)",
+    "(domain) | (repository)",
+    "(models)",
+]

@@ -18,8 +18,9 @@ PYPROJECT = BACKEND_DIR / "pyproject.toml"
 LINT_IMPORTS = Path(sys.executable).parent / "lint-imports"
 
 # The probe always has the real top-level layout, because import-linter rejects a
-# forbidden internal module that does not exist.
-SKELETON = ("kernel", "platform", "modules", "entrypoints")
+# forbidden internal module that does not exist. The same goes for the container of a
+# layers contract, so the identity module is part of the skeleton.
+SKELETON = ("kernel", "platform", "modules", "modules/identity", "entrypoints")
 
 # One case per violation: (contract id, probe files under kanakku/, the import line
 # that lint-imports must report). Every contract needs at least one case.
@@ -60,6 +61,62 @@ BROKEN_CASES = [
         "kanakku.entrypoints.bad -> requests",
         id="entrypoint-imports-requests",
     ),
+    # The layers contract (rule 4). Each probe creates the higher layer it imports.
+    pytest.param(
+        "identity-layers",
+        {
+            "modules/identity/router.py": "",
+            "modules/identity/models.py": (
+                "from kanakku.modules.identity import router\n"
+            ),
+        },
+        "kanakku.modules.identity.models -> kanakku.modules.identity.router",
+        id="identity-models-imports-router",
+    ),
+    pytest.param(
+        "identity-layers",
+        {
+            "modules/identity/commands.py": "",
+            "modules/identity/repository.py": (
+                "from kanakku.modules.identity import commands\n"
+            ),
+        },
+        "kanakku.modules.identity.repository -> kanakku.modules.identity.commands",
+        id="identity-repository-imports-commands",
+    ),
+    pytest.param(
+        "identity-layers",
+        {
+            "modules/identity/repository.py": "",
+            "modules/identity/domain/bad.py": (
+                "from kanakku.modules.identity import repository\n"
+            ),
+        },
+        "kanakku.modules.identity.domain.bad -> kanakku.modules.identity.repository",
+        id="identity-domain-imports-repository",
+    ),
+    pytest.param(
+        "identity-layers",
+        {
+            "modules/identity/tasks.py": "",
+            "modules/identity/domain/bad.py": (
+                "from kanakku.modules.identity import tasks\n"
+            ),
+        },
+        "kanakku.modules.identity.domain.bad -> kanakku.modules.identity.tasks",
+        id="identity-domain-imports-tasks",
+    ),
+    pytest.param(
+        "identity-layers",
+        {
+            "modules/identity/public/commands.py": "",
+            "modules/identity/commands.py": (
+                "from kanakku.modules.identity.public import commands\n"
+            ),
+        },
+        "kanakku.modules.identity.commands -> kanakku.modules.identity.public.commands",
+        id="identity-commands-imports-public-commands",
+    ),
 ]
 
 COMPLIANT_PROBE = {
@@ -67,6 +124,18 @@ COMPLIANT_PROBE = {
     "platform/db.py": "import sqlalchemy\nfrom kanakku.kernel import money\n",
     "modules/x.py": "import urllib.parse\nfrom kanakku.platform import db\n",
     "entrypoints/api.py": "import fastapi\nfrom kanakku.modules import x\n",
+    # Every identity layer imports only downward.
+    "modules/identity/router.py": "from kanakku.modules.identity import commands\n",
+    "modules/identity/commands.py": (
+        "from kanakku.modules.identity import repository\n"
+        "from kanakku.modules.identity.domain import rules\n"
+    ),
+    "modules/identity/repository.py": "from kanakku.modules.identity import models\n",
+    "modules/identity/models.py": "",
+    "modules/identity/domain/rules.py": "from kanakku.kernel import money\n",
+    "modules/identity/public/commands.py": (
+        "from kanakku.modules.identity import commands\n"
+    ),
 }
 
 
