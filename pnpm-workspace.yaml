@@ -13,3 +13,6 @@ permissions:
 overrides:
   eslint-plugin-jsx-a11y>eslint:peer: ^10.16.0
   eslint-plugin-react>eslint:peer: ^10.16.0
+patchedDependencies:
+  react-style-singleton@2.2.3: patches/react-style-singleton@2.2.3.patch
+  sonner@2.0.8: patches/sonner@2.0.8.patch

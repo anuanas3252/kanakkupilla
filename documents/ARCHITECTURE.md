@@ -128,6 +128,7 @@ When two goals conflict, the higher goal wins. The order is an architect call. M
 | AD-31  | A correction keeps the original financial date. If that date is inside a reconciled period, the user chooses: reopen the reconciliation (audited), or post the correction today. Links move to the new posting in the same transaction. | architect | Past reports stay correct without silently breaking a finished reconciliation. |
 | AD-32  | FX uses the Frankfurter v2 feed through MCP `get_rates`. It is blended by default, can be pinned to a provider per currency pair, and records the provider on every rate. | architect | v2 covers AED and INR. Recording the provider satisfies GEO-08. |
 | AD-33  | Category, payee, note, tags, country, and external reference are editable labels, and every change is kept in history. Amount, account, date, and currency stay immutable, and changing them is a correction. | owner | Recategorizing and bulk review (DAY-01, DAY-04) stay one click, without filling the ledger with reclassification entries. |
+| AD-34  | The CSP keeps no `style-src` and no nonce, so no script may add a `<style>` element. sonner and react-style-singleton (Radix modals) do by default, so `pnpm patch` removes it: sonner's CSS is imported as a stylesheet, and the scroll-lock rules use a constructable stylesheet. `make check-style-injection` guards it ([ADR 0001](adr/0001-sonner-runtime-style-injection.md)). | owner | Keeps SR-24 strict. A patch to maintain costs less than `'unsafe-inline'` or a nonce on a static site. |
 
 ## 4. System Overview
 
@@ -946,6 +947,7 @@ The home machine opens no inbound port to the internet in either phase.
 ### 11.7 Browser hardening (Caddy headers)
 
 - **CSP:** `default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`. Adjust for the voice origin when it is known.
+- **Styles.** The CSP has no `style-src`, so it falls back to `default-src 'self'`. Styles come from the bundled stylesheet only, and the bundle adds no `<style>` element at runtime (AD-34).
 - **Other headers:** `Referrer-Policy: no-referrer`, `Permissions-Policy: microphone=(self), camera=(self), geolocation=()`, and HSTS.
 
 ### 11.8 Egress control

@@ -6,7 +6,8 @@
 #                        test-property, test-contract
 #   integration  6       test-int
 #   security     7       scan (with the gitleaks and trivy binaries)
-#   e2e          8 to 10 build, check-design-bundle, test-e2e, and the acceptance report
+#   e2e          8 to 10 build, check-design-bundle, check-style-injection, test-e2e, and the
+#                        acceptance report
 #
 # tests/tooling/test_ci_workflow.py checks the rules below, so change both together:
 #   - every action is pinned by commit SHA, with the release in a comment (SR-29);
@@ -162,6 +163,7 @@ jobs:
       - run: pnpm --filter web exec playwright install --with-deps chromium
       - run: make build
       - run: make check-design-bundle
+      - run: make check-style-injection
       - run: make test-e2e
       # Runs last, as in `make ci`: it fails when a completed milestone has an untagged scenario.
       - run: uv run --locked --directory backend python ../infra/scripts/at_report.py

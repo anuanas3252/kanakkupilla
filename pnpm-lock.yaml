@@ -185,6 +185,10 @@ overrides:
   eslint-plugin-jsx-a11y>eslint:peer: ^10.16.0
   eslint-plugin-react>eslint:peer: ^10.16.0
 
+patchedDependencies:
+  react-style-singleton@2.2.3: 5dcbdfd86b8c1aa27d779ffaf5a1677bb6eee1202135ccaa78d55e4f502769db
+  sonner@2.0.8: 0bdd0a53e50f71ea5318d92a2f607b6b60ac046bd90027f8d519da65383c4043
+
 importers:
 
   .: {}
@@ -223,7 +227,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       sonner:
         specifier: ^2.0.8
-        version: 2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 2.0.8(patch_hash=0bdd0a53e50f71ea5318d92a2f607b6b60ac046bd90027f8d519da65383c4043)(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
@@ -4540,7 +4544,7 @@ snapshots:
   react-remove-scroll-bar@2.3.8(@types/react@19.3.3)(react@19.3.1):
     dependencies:
       react: 19.3.1
-      react-style-singleton: 2.2.3(@types/react@19.3.3)(react@19.3.1)
+      react-style-singleton: 2.2.3(patch_hash=5dcbdfd86b8c1aa27d779ffaf5a1677bb6eee1202135ccaa78d55e4f502769db)(@types/react@19.3.3)(react@19.3.1)
       tslib: 2.9.1
     optionalDependencies:
       '@types/react': 19.3.3
@@ -4549,14 +4553,14 @@ snapshots:
     dependencies:
       react: 19.3.1
       react-remove-scroll-bar: 2.3.8(@types/react@19.3.3)(react@19.3.1)
-      react-style-singleton: 2.2.3(@types/react@19.3.3)(react@19.3.1)
+      react-style-singleton: 2.2.3(patch_hash=5dcbdfd86b8c1aa27d779ffaf5a1677bb6eee1202135ccaa78d55e4f502769db)(@types/react@19.3.3)(react@19.3.1)
       tslib: 2.9.1
       use-callback-ref: 1.3.3(@types/react@19.3.3)(react@19.3.1)
       use-sidecar: 1.1.3(@types/react@19.3.3)(react@19.3.1)
     optionalDependencies:
       '@types/react': 19.3.3
 
-  react-style-singleton@2.2.3(@types/react@19.3.3)(react@19.3.1):
+  react-style-singleton@2.2.3(patch_hash=5dcbdfd86b8c1aa27d779ffaf5a1677bb6eee1202135ccaa78d55e4f502769db)(@types/react@19.3.3)(react@19.3.1):
     dependencies:
       get-nonce: 1.0.1
       react: 19.3.1
@@ -4715,7 +4719,7 @@ snapshots:
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
 
-  sonner@2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  sonner@2.0.8(patch_hash=0bdd0a53e50f71ea5318d92a2f607b6b60ac046bd90027f8d519da65383c4043)(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)

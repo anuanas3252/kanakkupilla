@@ -113,6 +113,7 @@ Run the first block after every change. The Docker blocks start only our own Com
 | `make test-at ID=AT-07` | one acceptance scenario: the Python tests tagged `@pytest.mark.at("AT-07")` and the Playwright tests with `@AT-07` in the title |
 | `make test-ai`, `make test-recovery`, `make test-perf` | the AI evaluation, the restore drills, and the performance runs. None exist until their milestones |
 | `make check-design-bundle` | builds the web app for production and fails if the design guide (`data-design-guide`, route `/_design`) is in the bundle (DS-20) |
+| `make check-style-injection` | builds the web app for production and fails if the bundle can add a `<style>` element at runtime, which the strict CSP blocks (SR-24, [ADR 0001](documents/adr/0001-sonner-runtime-style-injection.md)) |
 | `make scan` | dependency, static, secret, image, and licence scans. Needs `gitleaks` and `trivy` |
 | `make ci` | every gate in the order of ARCHITECTURE section 15, ending with the acceptance coverage report |
 

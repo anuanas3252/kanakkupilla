@@ -1,8 +1,9 @@
 # Build context for infra/images/python-base and infra/images/caddy-web. Both build from the
 # repository root. This is a denylist: everything not listed here goes into the build context.
-# The images copy only backend/, apps/web/, the workspace manifests, and two files under infra/
-# (the Caddyfile and uvicorn-log.json). When you add a directory that holds secrets, notes, or
-# large output, add it here.
+# The images copy only backend/, apps/web/, patches/ (the pnpm patches that pnpm-workspace.yaml
+# lists), the workspace manifests, and two files under infra/ (the Caddyfile and
+# uvicorn-log.json). When you add a directory that holds secrets, notes, or large output, add it
+# here. Never add patches/: the caddy-web image build fails without it.
 
 # Version control and agent working files. Never needed, and they hold history and notes.
 .git

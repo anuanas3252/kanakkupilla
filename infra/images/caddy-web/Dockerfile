@@ -19,8 +19,11 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
 WORKDIR /repo
 RUN corepack enable
 
-# Dependencies first, so this layer is reused until a manifest or the lockfile changes.
+# Dependencies first, so this layer is reused until a manifest, the lockfile or a patch changes.
+# pnpm-workspace.yaml lists the pnpm patches (ADR 0001), and `pnpm install` stops with
+# ERR_PNPM_PATCH_NOT_FOUND when a listed file is missing, so patches/ is copied before it.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
 COPY apps/web/package.json ./apps/web/package.json
 RUN pnpm install --frozen-lockfile
 
