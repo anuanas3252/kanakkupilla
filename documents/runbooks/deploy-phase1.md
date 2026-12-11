@@ -64,6 +64,7 @@ Tick each item before you rely on the stack.
 - A recovery code signs you in without the authenticator. It also revokes all your other sessions.
 - A session that you open with a recovery code cannot pass step-up, because step-up needs a TOTP code. So that session cannot change the password, regenerate the recovery codes, or enrol a new authenticator.
 - So store the TOTP secret (the `TOTP secret:` line) offline, next to the recovery codes. If you lose the authenticator device, add the secret to a new device. Then you can sign in and pass step-up as before.
+- When you re-enrol TOTP or regenerate the recovery codes, the app shows new values once. Replace the offline copy with the new values at once. The old ones stop working.
 - There is no command that resets the TOTP secret. Whether to add one is an open owner decision (see Open decisions below).
 
 ## Upgrade
