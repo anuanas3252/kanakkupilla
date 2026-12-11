@@ -2,13 +2,15 @@ import type { SignInRequest } from "@kanakku/api-client";
 import type { UseFormSetError } from "react-hook-form";
 import { z } from "zod";
 import { ApiProblem, applyProblemToForm } from "@/shared/api";
+import { passwordLength } from "@/shared/lib/passwordLength";
 
 export const SIGN_IN_MODES = ["totp", "recovery"] as const;
 export type SignInMode = (typeof SIGN_IN_MODES)[number];
 
 // The limits of the form. The login and the password are the API's, and the recovery code is the
 // longest the API takes (32 characters). The sign-in form checks the password for length only: a
-// weak password is the API's to refuse, and the form never trims or changes it.
+// weak password is the API's to refuse, and the form never trims or changes it. The password
+// length is counted as the API counts it (passwordLength).
 const MAX_LOGIN = 128;
 const MAX_PASSWORD = 1024;
 const MAX_RECOVERY_INPUT = 32;
@@ -44,7 +46,10 @@ const MESSAGES = {
 export const signInSchema = z
   .object({
     login: z.string().trim().min(1, MESSAGES.login).max(MAX_LOGIN, MESSAGES.loginLong),
-    password: z.string().min(1, MESSAGES.password).max(MAX_PASSWORD, MESSAGES.passwordLong),
+    password: z
+      .string()
+      .min(1, MESSAGES.password)
+      .refine((value) => passwordLength(value) <= MAX_PASSWORD, MESSAGES.passwordLong),
     mode: z.enum(SIGN_IN_MODES),
     totp_code: z.string(),
     recovery_code: z.string(),
