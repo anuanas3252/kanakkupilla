@@ -171,6 +171,41 @@ describe("parseRetryAfter", () => {
   });
 });
 
+describe("configureApiClient: redirects", () => {
+  // A redirect of an API request would send the CSRF header, and the body, to wherever the
+  // response points. Nothing redirects /api today, so the client refuses every redirect.
+  it.each([301, 302, 303, 307, 308])("fails a POST that the server redirects with %i, and sends no second request", async (status) => {
+    const followed: Array<string | null> = [];
+    server.use(
+      http.post("/api/v1/probe", () => new HttpResponse(null, { status, headers: { Location: "https://other.example/leak" } })),
+      http.all("https://other.example/leak", ({ request }) => {
+        followed.push(request.headers.get("X-CSRF-Token"));
+        return HttpResponse.json({});
+      }),
+    );
+
+    const error = await rejection(client.post({ url: "/api/v1/probe", throwOnError: true }));
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(followed).toEqual([]);
+  });
+
+  it("does not follow a redirect to the same origin either", async () => {
+    const seen = recordRequests("/api/v1/elsewhere");
+    server.use(
+      http.post("/api/v1/probe", () => new HttpResponse(null, { status: 307, headers: { Location: "/api/v1/elsewhere" } })),
+    );
+
+    await rejection(client.post({ url: "/api/v1/probe", throwOnError: true }));
+
+    expect(seen).toEqual([]);
+  });
+
+  it("sets redirect to error in the client config", () => {
+    expect(client.getConfig().redirect).toBe("error");
+  });
+});
+
 describe("configureApiClient: responses", () => {
   it("returns the data of a successful response", async () => {
     server.use(http.get("/api/v1/auth/session", () => HttpResponse.json(SESSION_BODY)));

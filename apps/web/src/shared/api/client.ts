@@ -68,8 +68,9 @@ function toApiProblem(error: unknown, response: Response | undefined): unknown {
 // Sets up the one generated client. Call it once at start-up. Calling it again replaces the
 // first setup, so the interceptors never pile up. `getCsrfToken` is read for every request.
 export function configureApiClient({ getCsrfToken }: { getCsrfToken: () => string | null }): void {
-  // Every request goes to this origin, and the browser sends the cookie to it only.
-  client.setConfig({ baseUrl: globalThis.location.origin, credentials: "same-origin" });
+  // Every request goes to this origin, and the browser sends the cookie to it only. A redirect is
+  // an error, so the CSRF header and the body never go to another URL than the one the page chose.
+  client.setConfig({ baseUrl: globalThis.location.origin, credentials: "same-origin", redirect: "error" });
 
   if (installed !== null) {
     client.interceptors.request.eject(installed.request);
