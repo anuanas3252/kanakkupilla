@@ -195,6 +195,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@fontsource-variable/inter':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@hookform/resolvers':
         specifier: ^7.0.13
         version: 7.0.13(react-hook-form@7.93.0(@types/react@19.3.3)(react@19.3.1))(zod@4.6.7)
@@ -240,6 +243,12 @@ importers:
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
+      tailwindcss:
+        specifier: ^4.3.5
+        version: 4.3.5
+      tw-animate-css:
+        specifier: ^1.4.0
+        version: 1.4.0
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -253,9 +262,6 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.16.0(jiti@2.7.0))
-      '@fontsource-variable/inter':
-        specifier: ^5.3.1
-        version: 5.3.1
       '@playwright/test':
         specifier: ^1.65.2
         version: 1.65.2
@@ -316,12 +322,6 @@ importers:
       otpauth:
         specifier: ^9.6.0
         version: 9.6.0
-      tailwindcss:
-        specifier: ^4.3.5
-        version: 4.3.5
-      tw-animate-css:
-        specifier: ^1.4.0
-        version: 1.4.0
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
