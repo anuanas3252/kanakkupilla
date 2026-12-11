@@ -233,6 +233,8 @@ describe("SignInForm", () => {
     ["soon", "Too many attempts. Try again later."],
     ["Wed, 21 Oct 2026 07:28:00 GMT", "Too many attempts. Try again later."],
     ["0", "Too many attempts. Try again later."],
+    ["3600", "Too many attempts. Try again in 3600 seconds."],
+    ["3601", "Too many attempts. Try again later."],
   ])("words the 429 notice for Retry-After %s", async (retryAfter, copy) => {
     answerSignIn(() => problem(429, "rate_limited", {}, retryAfter === undefined ? {} : { "Retry-After": retryAfter }));
     const { user } = await renderForm();
@@ -241,6 +243,17 @@ describe("SignInForm", () => {
 
     expect(await alertText()).toBe(copy);
     expect(screen.getByLabelText("Login")).toHaveValue("owner");
+  });
+
+  it("shows no wait for a Retry-After of 400 digits, which no timer could hold", async () => {
+    answerSignIn(() => problem(429, "rate_limited", {}, { "Retry-After": "9".repeat(400) }));
+    const { user } = await renderForm();
+
+    await signInWithCode(user);
+
+    expect(await alertText()).toBe("Too many attempts. Try again later.");
+    // With no usable wait the button stays on, so the owner is never locked out by a bad header.
+    expect(submit()).toBeEnabled();
   });
 
   it("keeps the submit button off until the wait of a 429 is over, and then lets the owner try again", async () => {
