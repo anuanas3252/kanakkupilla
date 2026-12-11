@@ -22,9 +22,19 @@ function isProblemJson(response: Response): boolean {
   return mediaType === PROBLEM_MEDIA_TYPE;
 }
 
-// Retry-After as a whole number of seconds. The HTTP-date form is not used by the API.
-function parseRetryAfter(value: string | null): number | undefined {
-  return value !== null && /^\d+$/u.test(value) ? Number.parseInt(value, 10) : undefined;
+// The longest wait the page believes. The API asks for 900 seconds at most, so a larger value
+// comes from a proxy or a fault. Capping it keeps the copy readable and keeps the wait far below
+// the largest delay a timer can hold.
+const MAX_RETRY_AFTER_SECONDS = 3600;
+
+// Retry-After as a whole number of seconds from 1 to 3600. The HTTP-date form is not used by the
+// API. Any other value gives no wait, and the page then says "Try again later."
+export function parseRetryAfter(value: string | null): number | undefined {
+  if (value === null || !/^\d{1,5}$/u.test(value)) {
+    return undefined;
+  }
+  const seconds = Number.parseInt(value, 10);
+  return seconds >= 1 && seconds <= MAX_RETRY_AFTER_SECONDS ? seconds : undefined;
 }
 
 // The generated client throws the parsed body (or the body text) of a non-2xx response. This
@@ -58,8 +68,9 @@ function toApiProblem(error: unknown, response: Response | undefined): unknown {
 // Sets up the one generated client. Call it once at start-up. Calling it again replaces the
 // first setup, so the interceptors never pile up. `getCsrfToken` is read for every request.
 export function configureApiClient({ getCsrfToken }: { getCsrfToken: () => string | null }): void {
-  // Every request goes to this origin, and the browser sends the cookie to it only.
-  client.setConfig({ baseUrl: globalThis.location.origin, credentials: "same-origin" });
+  // Every request goes to this origin, and the browser sends the cookie to it only. A redirect is
+  // an error, so the CSRF header and the body never go to another URL than the one the page chose.
+  client.setConfig({ baseUrl: globalThis.location.origin, credentials: "same-origin", redirect: "error" });
 
   if (installed !== null) {
     client.interceptors.request.eject(installed.request);

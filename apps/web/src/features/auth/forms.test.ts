@@ -53,6 +53,28 @@ describe("signInSchema", () => {
     expect(failures(values({ password: "x".repeat(1024) }))).toEqual({});
   });
 
+  // The server counts code points after NFKC. The form must count the same way, or it refuses a
+  // password that the API accepted when the owner set it.
+  it("counts the password in code points after NFKC, like the server", () => {
+    const emoji = String.fromCodePoint(0x1f600);
+
+    expect(failures(values({ password: emoji.repeat(600) }))).toEqual({});
+    expect(failures(values({ password: emoji.repeat(1024) }))).toEqual({});
+    expect(failures(values({ password: emoji.repeat(1025) }))).toHaveProperty("password");
+    // "e" and a combining accent (2 code points) compose to one: 600 of them are 600 characters,
+    // so the API accepts them, and the form must not refuse them.
+    const accented = "e\u0301";
+    expect(failures(values({ password: accented.repeat(600) }))).toEqual({});
+    expect(failures(values({ password: accented.repeat(1025) }))).toHaveProperty("password");
+    // U+FB01 is two letters after NFKC: 513 of them are 1,026 characters.
+    expect(failures(values({ password: "\uFB01".repeat(512) }))).toEqual({});
+    expect(failures(values({ password: "\uFB01".repeat(513) }))).toHaveProperty("password");
+  });
+
+  it("sets no minimum on the password, so an old short password can still sign in", () => {
+    expect(failures(values({ password: "x".repeat(11) }))).toEqual({});
+  });
+
   it("needs a code of exactly 6 ASCII digits in the authenticator mode", () => {
     for (const code of ["", "12345", "1234567", "12345a", "١٢٣٤٥٦", "12-456"]) {
       expect(failures(values({ totp_code: code }))).toHaveProperty("totp_code");

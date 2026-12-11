@@ -233,6 +233,8 @@ describe("SignInForm", () => {
     ["soon", "Too many attempts. Try again later."],
     ["Wed, 21 Oct 2026 07:28:00 GMT", "Too many attempts. Try again later."],
     ["0", "Too many attempts. Try again later."],
+    ["3600", "Too many attempts. Try again in 3600 seconds."],
+    ["3601", "Too many attempts. Try again later."],
   ])("words the 429 notice for Retry-After %s", async (retryAfter, copy) => {
     answerSignIn(() => problem(429, "rate_limited", {}, retryAfter === undefined ? {} : { "Retry-After": retryAfter }));
     const { user } = await renderForm();
@@ -241,6 +243,17 @@ describe("SignInForm", () => {
 
     expect(await alertText()).toBe(copy);
     expect(screen.getByLabelText("Login")).toHaveValue("owner");
+  });
+
+  it("shows no wait for a Retry-After of 400 digits, which no timer could hold", async () => {
+    answerSignIn(() => problem(429, "rate_limited", {}, { "Retry-After": "9".repeat(400) }));
+    const { user } = await renderForm();
+
+    await signInWithCode(user);
+
+    expect(await alertText()).toBe("Too many attempts. Try again later.");
+    // With no usable wait the button stays on, so the owner is never locked out by a bad header.
+    expect(submit()).toBeEnabled();
   });
 
   it("keeps the submit button off until the wait of a 429 is over, and then lets the owner try again", async () => {
@@ -440,6 +453,48 @@ describe("SignInForm", () => {
 
     // A push would leave two entries, the sign-in page and the page after it.
     expect(router.history.length).toBe(1);
+  });
+
+  // The request body holds the login, the password and the code. The mutation cache keeps the
+  // variables of a mutation until it is dropped, so the form must drop it as soon as it is done.
+  function heldVariables(queryClient: Awaited<ReturnType<typeof renderForm>>["queryClient"]) {
+    return queryClient
+      .getMutationCache()
+      .getAll()
+      .filter((mutation) => mutation.state.variables !== undefined);
+  }
+
+  it("keeps no credentials in the mutation cache after a successful sign-in", async () => {
+    answerSignIn(signedIn);
+    const { user, router, queryClient } = await renderForm();
+
+    await signInWithCode(user);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/");
+    });
+
+    await waitFor(() => {
+      expect(heldVariables(queryClient)).toHaveLength(0);
+    });
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+  });
+
+  it.each([
+    ["wrong details (401)", wrongDetails],
+    ["a throttled attempt (429)", () => problem(429, "rate_limited", {}, { "Retry-After": "30" })],
+    ["a server error (500)", () => problem(500, "unexpected")],
+    ["a lost connection", () => HttpResponse.error()],
+  ])("keeps no credentials in the mutation cache after a failed sign-in: %s", async (_name, respond) => {
+    answerSignIn(respond);
+    const { user, queryClient } = await renderForm();
+
+    await signInWithCode(user);
+    await screen.findByRole("alert");
+
+    await waitFor(() => {
+      expect(heldVariables(queryClient)).toHaveLength(0);
+    });
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
   });
 
   it("sends the credentials only in the body of a POST, never in the URL, and the page URL stays clean", async () => {

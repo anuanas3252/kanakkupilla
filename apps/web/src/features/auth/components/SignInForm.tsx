@@ -65,7 +65,8 @@ export interface SignInFormProps {
 export function SignInForm({ redirect }: SignInFormProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const signIn = useMutation(signInMutation());
+  // The request holds the login, the password and the code, so the mutation is dropped as soon as it is done.
+  const signIn = useMutation({ ...signInMutation(), gcTime: 0 });
   const [notice, setNotice] = useState<Notice | null>(null);
   const { register, handleSubmit, control, setValue, setError, setFocus, getValues, getFieldState, formState } =
     useForm<SignInValues>({
@@ -145,6 +146,8 @@ export function SignInForm({ redirect }: SignInFormProps) {
     } catch (error) {
       fail(error, values.mode);
       return;
+    } finally {
+      signIn.reset();
     }
     // The cookie is set by the response. The body carries the CSRF token, which the page keeps in
     // memory for the commands that follow. The session query starts with the session the API just

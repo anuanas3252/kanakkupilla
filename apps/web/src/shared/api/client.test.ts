@@ -2,7 +2,7 @@ import { client, getSession, signIn, signOut } from "@kanakku/api-client";
 import { http, HttpResponse, type JsonBodyType } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setUpMockServer } from "@/test/server";
-import { configureApiClient } from "./client";
+import { configureApiClient, parseRetryAfter } from "./client";
 import { ApiProblem } from "./problem";
 
 const CSRF_TOKEN = "csrf-token-for-test";
@@ -137,6 +137,75 @@ describe("configureApiClient: request headers", () => {
   });
 });
 
+describe("parseRetryAfter", () => {
+  it.each([
+    ["1", 1],
+    ["900", 900],
+    ["3600", 3600],
+  ])("accepts %s seconds", (value, seconds) => {
+    expect(parseRetryAfter(value)).toBe(seconds);
+  });
+
+  // The API never asks for more than 900 seconds. A wait of 3,600 seconds is the most the page
+  // believes, so a bad proxy cannot make the copy say "Infinity seconds" or overflow setTimeout.
+  it.each([
+    ["no header", null],
+    ["an empty value", ""],
+    ["zero", "0"],
+    ["a negative number", "-1"],
+    ["a fraction", "1.5"],
+    ["one second above the limit", "3601"],
+    ["five digits above the limit", "99999"],
+    ["six digits", "100000"],
+    ["a value with leading zeros past five digits", "0000000001"],
+    ["400 digits", "9".repeat(400)],
+    ["a leading space", " 5"],
+    ["a trailing space", "5 "],
+    ["a unit", "5s"],
+    ["an exponent", "1e3"],
+    ["a plus sign", "+5"],
+    ["a full-width digit", "\uFF15"],
+    ["an HTTP date", "Fri, 11 Dec 2026 10:00:00 GMT"],
+  ])("gives no wait for %s", (_name, value) => {
+    expect(parseRetryAfter(value)).toBeUndefined();
+  });
+});
+
+describe("configureApiClient: redirects", () => {
+  // A redirect of an API request would send the CSRF header, and the body, to wherever the
+  // response points. Nothing redirects /api today, so the client refuses every redirect.
+  it.each([301, 302, 303, 307, 308])("fails a POST that the server redirects with %i, and sends no second request", async (status) => {
+    const followed: Array<string | null> = [];
+    server.use(
+      http.post("/api/v1/probe", () => new HttpResponse(null, { status, headers: { Location: "https://other.example/leak" } })),
+      http.all("https://other.example/leak", ({ request }) => {
+        followed.push(request.headers.get("X-CSRF-Token"));
+        return HttpResponse.json({});
+      }),
+    );
+
+    const error = await rejection(client.post({ url: "/api/v1/probe", throwOnError: true }));
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(followed).toEqual([]);
+  });
+
+  it("does not follow a redirect to the same origin either", async () => {
+    const seen = recordRequests("/api/v1/elsewhere");
+    server.use(
+      http.post("/api/v1/probe", () => new HttpResponse(null, { status: 307, headers: { Location: "/api/v1/elsewhere" } })),
+    );
+
+    await rejection(client.post({ url: "/api/v1/probe", throwOnError: true }));
+
+    expect(seen).toEqual([]);
+  });
+
+  it("sets redirect to error in the client config", () => {
+    expect(client.getConfig().redirect).toBe("error");
+  });
+});
+
 describe("configureApiClient: responses", () => {
   it("returns the data of a successful response", async () => {
     server.use(http.get("/api/v1/auth/session", () => HttpResponse.json(SESSION_BODY)));
@@ -201,6 +270,21 @@ describe("configureApiClient: responses", () => {
 
     const error = await rejection(getSession({ throwOnError: true }));
 
+    expect((error as ApiProblem).retryAfterSeconds).toBeUndefined();
+  });
+
+  it.each([
+    ["above the limit", "3601"],
+    ["400 digits", "9".repeat(400)],
+    ["zero", "0"],
+  ])("sets no retryAfterSeconds for a Retry-After that is %s", async (_name, retryAfter) => {
+    server.use(
+      http.post("/api/v1/auth/sign-in", () => problemResponse(problemBody(), 429, { "Retry-After": retryAfter })),
+    );
+
+    const error = await rejection(signIn({ body: { login: "owner", password: "not-a-real-password" }, throwOnError: true }));
+
+    expect(error).toBeInstanceOf(ApiProblem);
     expect((error as ApiProblem).retryAfterSeconds).toBeUndefined();
   });
 

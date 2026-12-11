@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { passwordLength } from "@/shared/lib/passwordLength";
 
 // The limits of the credential forms. The password limits are the API's: 12 to 1,024 characters
 // after NFKC, counted in code points. The forms never trim or change a password.
@@ -29,13 +30,11 @@ export function isTotpCode(value: string): boolean {
 
 export const totpCodeField = z.string().refine(isTotpCode, MESSAGES.totpCode);
 
-// The number of characters the API counts: code points after NFKC.
-function passwordLength(value: string): number {
-  return Array.from(value.normalize("NFKC")).length;
-}
-
 export const stepUpSchema = z.object({
-  password: z.string().min(1, MESSAGES.passwordRequired).max(MAX_PASSWORD, MESSAGES.newPasswordLong),
+  password: z
+    .string()
+    .min(1, MESSAGES.passwordRequired)
+    .refine((value) => passwordLength(value) <= MAX_PASSWORD, MESSAGES.newPasswordLong),
   totp_code: totpCodeField,
 });
 

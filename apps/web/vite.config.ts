@@ -17,5 +17,8 @@ export default defineConfig({
     // The ESLint rule tests lint snippets with a typed program (typescript-eslint). One lint takes
     // 1 to 5 seconds on a busy host, so the 5 second default made them fail under load.
     testTimeout: 30_000,
+    // The same load starves a worker that runs a cheap hook (an afterEach or afterAll), and the
+    // 10 second default for hooks made those fail.
+    hookTimeout: 30_000,
   },
 });
