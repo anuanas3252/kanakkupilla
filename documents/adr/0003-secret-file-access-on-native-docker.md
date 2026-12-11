@@ -18,14 +18,14 @@ Docker Desktop hides this. Its file sharing shows every file as owned by the rea
 1. `infra/scripts/setup_secrets.py` writes the directory `infra/secrets/<env>` as mode `0700` and every file as mode `0640`, owned by the user who runs it and that user's primary group. It never overwrites a value. On every run it also sets mode `0640` on the files that already exist, so secrets made at `0600` are repaired.
 2. `api` and `migrate` run as uid 10001 and join that group with `group_add: ["${KANAKKU_SECRETS_GID}"]` (`infra/compose/compose.yaml`). `KANAKKU_SECRETS_GID` is in the env file, and its example value is 1000. The owner sets it to `id -g` of the user who ran `make setup-secrets`.
 3. `postgres` starts as root. `infra/postgres/entrypoint.sh` copies the secrets into the tmpfs `/run/kanakku-secrets` as root (directory `0700`, files `0400`, owner `postgres`), then runs the image entrypoint, which drops to `postgres`. The script refuses a target that is not a tmpfs, so a secret never lands in the container's writable layer. The compose file adds only the capabilities this needs (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`), and `check_compose_policy.py` allows exactly those for `postgres`.
-4. `make up` and `make dev` run `infra/scripts/check_secret_access.py` before they start a stack. It applies the native permission rules (owner, then group, then others, with the `group_add` groups) to the real files and the resolved config. It stops with the exact fix, for example the value for `KANAKKU_SECRETS_GID`. Because it runs on the host, it gives the same answer on Docker Desktop and on a native engine.
+4. `make up` and `make dev` run `infra/scripts/check_secret_access.py` before they start a stack. It applies the native permission rules (owner, then group, then others, with the `group_add` groups) to the real files and the resolved config. It also refuses a secret file with any "others" permission bit, a secrets directory with any group or "others" bit, group 0 on a secret file, and group 0 in the `user` or `group_add` of a service that does not run as root. It stops with the exact fix, for example the value for `KANAKKU_SECRETS_GID`. Because it runs on the host, it gives the same answer on Docker Desktop and on a native engine.
 
 ## Consequences
 
 - Only the host user's group can read the files, and only through the containers that list the group. The `0700` directory keeps every other host user out.
 - `KANAKKU_SECRETS_GID` is per host. The CI env file must set it to the runner's group (`id -g`). If it is wrong, `make up` stops at the check.
 - The check reads `user`, `group_add` and `cap_add` of every service in the resolved config, so a new service is covered. A service with no `user` is treated as root.
-- `check_secret_access.py` accepts group 0. Setup run as root would put the files in the root group, and then `api` would join it. Refusing group 0 is a deferred review item.
+- `check_secret_access.py` refuses group 0 on a secret file and in the groups of a non-root service. Setup run as root would put the files in the root group, and then `api` would join it. `make setup-secrets` does not repair this. The check names the fix.
 - Tests: `backend/tests/tooling/test_setup_secrets.py` and `test_secret_access.py`.
 
 ## Options considered

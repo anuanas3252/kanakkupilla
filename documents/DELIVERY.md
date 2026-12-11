@@ -639,3 +639,14 @@ These are calls made in this document. Each one is a proposal that the owner can
     - Step-up lasts 5 minutes.
 11. **Tooling.** GitHub Actions for CI, mypy strict for Python types, and code-based routes for TanStack Router, so that the `/_design` path needs no escaping.
 12. **Plan location.** Executable plans live in `documents/plans/`, next to the other project documents.
+13. **Calls added during the M0 build.** Each is a proposal that the owner can override. The decision-log rows are in ARCHITECTURE section 3.
+    - AD-35 to AD-38 (ADRs 0002 to 0005): the credential-version guard, secret files at mode `0640` read through the host group (this replaces the approved `0600` rule), image provenance, and the correlation-ID context isolation.
+    - The Content-Security-Policy stays strict. Two libraries are patched so that they inject no `<style>` element (ADR 0001).
+    - The Caddy exception for CVE-2026-78661 is approved until 2027-01-09. `make scan` and the CI `security` job fail from that day.
+    - Session timeouts are 30 minutes idle and 12 hours absolute. The owner has not confirmed them.
+14. **Open owner decisions after M0.** None of them blocks the M0 merge on a loopback-only host.
+    - **Lost authenticator.** A recovery-code sign-in cannot pass step-up, so the owner cannot re-enrol the authenticator, regenerate codes, or change the password. A `kanakku-cli reset-totp` command is the recommended fix. Decide before M1 holds real data.
+    - **Sign-out the API did not confirm.** Keep the silent local sign-out, or show a notice and retry once.
+    - **One 401 code for two cases.** A wrong credential and an ended session have the same code, so the web app cannot tell them apart. A backend code split fixes it.
+    - **Before the host is reachable beyond loopback (Phase 2).** Cap the concurrent Argon2 checks, cap the request body on `/api/v1/auth/*`, and note that failed sign-ins from any client can hold the owner at the longest wait.
+    - **M1 entry conditions.** Close the Compose policy blind spots (`user "00"`, group 0, unconfined seccomp, host namespaces, the Docker socket, device mounts). Add a `Cache-Control: no-store` rule for API responses. Add a guard for the `public` schema. Revoke execute from `public` in the migration that creates each `ledger.post*` function. Add a default error and not-found page to the web app.

@@ -36,7 +36,7 @@ Run everything from the repository root with `make`. Run `make help` for the lis
 | `make test-contract` | The OpenAPI snapshot test, then `make gen-client` must change nothing in `packages/api-client` |
 | `make gen-client` | Exports the OpenAPI document and regenerates the web client in `packages/api-client` |
 | `make test-int` | Fresh `kanakku-test` stack on `127.0.0.1:55432`, integration tests with `TEST_INT_WORKERS` (default 2), then the stack is always removed |
-| `make test-e2e` | Playwright and axe against the `kanakku-e2e` stack on `127.0.0.1:9443` and `9080`. The stack is always removed. Run it under the shared lock when other runs exist |
+| `make test-e2e` | Playwright and axe against the `kanakku-e2e` stack on `127.0.0.1:9443` and `9080`. The stack is always removed. Run it alone: it uses fixed host ports, so do not start two runs at once |
 | `make test-stack-up`, `make test-stack-down` | The `kanakku-test` stack alone. Do not use them while another run uses the stack |
 | `make test-at ID=AT-07` | One acceptance scenario: `pytest --at AT-07` and `playwright test --grep @AT-07`. Either side may find no tests |
 | `make test-ai`, `make test-recovery`, `make test-perf` | `tests/ai_eval`, `tests/recovery`, `tests/perf` (exit 5 is accepted until they have tests) |
@@ -45,7 +45,7 @@ Run everything from the repository root with `make`. Run `make help` for the lis
 | `make up`, `make dev`, `make down` | Start the production stack (`kanakku-prod`), start the development stack (`kanakku-dev`), and stop both without removing a volume. `up` and `dev` first check the secret file access and the Compose policy of the real env file |
 | `make migrate` | Runs the migrations of the production stack once, as `kanakku_migrator` |
 | `make create-owner LOGIN=<name>`, `make maintenance-on`, `make maintenance-off` | The admin CLI, run in the `migrate` service of the production stack. `create-owner` shows the TOTP secret and recovery codes once |
-| `make revoke-sessions` | The admin CLI command `revoke-sessions`, run in the same way. It revokes every session of the owner (SECURITY §8, incident step 1) |
+| `make revoke-sessions` | The admin CLI command `revoke-sessions`, run in the `migrate` service of the production stack. It revokes every session of the owner (SECURITY §8, incident step 1) |
 | `make scan` | Builds the images, then runs the dependency, static, secret, image, and licence scans (needs `gitleaks` and `trivy`) |
 | `make check-design-bundle` | Builds the web app for production and fails if `data-design-guide` is in the bundle (DS-20) |
 | `make check-style-injection` | Builds the web app for production and fails if the bundle can add a `<style>` element at runtime, which the CSP blocks (SR-24, ADR 0001) |
