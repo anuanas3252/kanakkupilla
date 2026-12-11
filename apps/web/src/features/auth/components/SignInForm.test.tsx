@@ -442,6 +442,48 @@ describe("SignInForm", () => {
     expect(router.history.length).toBe(1);
   });
 
+  // The request body holds the login, the password and the code. The mutation cache keeps the
+  // variables of a mutation until it is dropped, so the form must drop it as soon as it is done.
+  function heldVariables(queryClient: Awaited<ReturnType<typeof renderForm>>["queryClient"]) {
+    return queryClient
+      .getMutationCache()
+      .getAll()
+      .filter((mutation) => mutation.state.variables !== undefined);
+  }
+
+  it("keeps no credentials in the mutation cache after a successful sign-in", async () => {
+    answerSignIn(signedIn);
+    const { user, router, queryClient } = await renderForm();
+
+    await signInWithCode(user);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/");
+    });
+
+    await waitFor(() => {
+      expect(heldVariables(queryClient)).toHaveLength(0);
+    });
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+  });
+
+  it.each([
+    ["wrong details (401)", wrongDetails],
+    ["a throttled attempt (429)", () => problem(429, "rate_limited", {}, { "Retry-After": "30" })],
+    ["a server error (500)", () => problem(500, "unexpected")],
+    ["a lost connection", () => HttpResponse.error()],
+  ])("keeps no credentials in the mutation cache after a failed sign-in: %s", async (_name, respond) => {
+    answerSignIn(respond);
+    const { user, queryClient } = await renderForm();
+
+    await signInWithCode(user);
+    await screen.findByRole("alert");
+
+    await waitFor(() => {
+      expect(heldVariables(queryClient)).toHaveLength(0);
+    });
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+  });
+
   it("sends the credentials only in the body of a POST, never in the URL, and the page URL stays clean", async () => {
     const sent = answerSignIn(signedIn);
     const { user, router } = await renderForm();
