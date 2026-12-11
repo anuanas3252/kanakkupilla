@@ -361,6 +361,7 @@ def _documented(description: str, *, retry_after: bool = False) -> dict[str, Any
 # Applied to every router `create_app` includes. FastAPI would otherwise document a 422
 # as `application/json` with its own schema, which the API never sends.
 PROBLEM_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: _documented("The request body could not be read."),
     401: _documented("Not signed in, or step-up is required."),
     403: _documented("The caller may not do this."),
     404: _documented("The record does not exist, or it belongs to another owner."),

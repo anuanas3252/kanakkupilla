@@ -304,6 +304,10 @@ export type ChangePasswordData = {
 
 export type ChangePasswordErrors = {
     /**
+     * The request body could not be read.
+     */
+    400: Problem;
+    /**
      * Not signed in, or step-up is required.
      */
     401: Problem;
@@ -356,6 +360,10 @@ export type RegenerateRecoveryCodesData = {
 };
 
 export type RegenerateRecoveryCodesErrors = {
+    /**
+     * The request body could not be read.
+     */
+    400: Problem;
     /**
      * Not signed in, or step-up is required.
      */
@@ -410,6 +418,10 @@ export type GetSessionData = {
 
 export type GetSessionErrors = {
     /**
+     * The request body could not be read.
+     */
+    400: Problem;
+    /**
      * Not signed in, or step-up is required.
      */
     401: Problem;
@@ -462,6 +474,10 @@ export type ListSessionsData = {
 };
 
 export type ListSessionsErrors = {
+    /**
+     * The request body could not be read.
+     */
+    400: Problem;
     /**
      * Not signed in, or step-up is required.
      */
@@ -516,6 +532,10 @@ export type RevokeAllSessionsData = {
 
 export type RevokeAllSessionsErrors = {
     /**
+     * The request body could not be read.
+     */
+    400: Problem;
+    /**
      * Not signed in, or step-up is required.
      */
     401: Problem;
@@ -568,6 +588,10 @@ export type SignInData = {
 };
 
 export type SignInErrors = {
+    /**
+     * The request body could not be read.
+     */
+    400: Problem;
     /**
      * Not signed in, or step-up is required.
      */
@@ -622,6 +646,10 @@ export type SignOutData = {
 
 export type SignOutErrors = {
     /**
+     * The request body could not be read.
+     */
+    400: Problem;
+    /**
      * Not signed in, or step-up is required.
      */
     401: Problem;
@@ -675,6 +703,10 @@ export type StepUpData = {
 
 export type StepUpErrors = {
     /**
+     * The request body could not be read.
+     */
+    400: Problem;
+    /**
      * Not signed in, or step-up is required.
      */
     401: Problem;
@@ -727,6 +759,10 @@ export type StartTotpEnrolmentData = {
 };
 
 export type StartTotpEnrolmentErrors = {
+    /**
+     * The request body could not be read.
+     */
+    400: Problem;
     /**
      * Not signed in, or step-up is required.
      */
@@ -785,6 +821,10 @@ export type ConfirmTotpEnrolmentData = {
 };
 
 export type ConfirmTotpEnrolmentErrors = {
+    /**
+     * The request body could not be read.
+     */
+    400: Problem;
     /**
      * Not signed in, or step-up is required.
      */
