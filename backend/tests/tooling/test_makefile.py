@@ -13,8 +13,11 @@ import shlex
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from tests.tooling.test_compose_policy import valid_config
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MAKEFILE = REPO_ROOT / "Makefile"
@@ -124,17 +127,86 @@ def test_ci_writes_the_acceptance_report_last():
 
 # --- make up, make dev, make lint-infra (ruling T30) ---
 
+STACKS = [("up", "PROD_COMPOSE"), ("dev", "DEV_COMPOSE")]
 
-@pytest.mark.parametrize(
-    ("target", "compose"), [("up", "$(PROD_COMPOSE)"), ("dev", "$(DEV_COMPOSE)")]
-)
-def test_stack_targets_check_secret_access_before_they_start(target, compose):
+
+def _start_stack(
+    tmp_path: Path, target: str, variable: str, config: dict[str, Any]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run `make up` or `make dev` with a stand-in for docker compose.
+
+    The stand-in logs its arguments and prints `config` for `config --format json`.
+    The real check_secret_access.py and check_compose_policy.py read that config, so
+    the test shows whether a violation stops the recipe before `up`.
+    """
+    log = tmp_path / "calls.log"
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    compose = _logged_stand_in(
+        tmp_path / "compose",
+        log,
+        "compose",
+        f'case "$1" in\n  config) cat {shlex.quote(str(config_file))} ;;\nesac',
+    )
+    result = _make(target, f"{variable}={compose}")
+    return result, _calls_in(log)
+
+
+@pytest.mark.parametrize(("target", "variable"), STACKS)
+def test_stack_targets_check_the_config_twice_then_start(tmp_path, target, variable):
+    """One render feeds both checks (M-1): the same bytes, so no gap between them."""
+    result, calls = _start_stack(tmp_path, target, variable, valid_config())
+
+    assert result.returncode == 0, result.stderr
+    assert calls == ["compose config --format json", "compose up -d --wait"]
+    assert "check_secret_access: every service can read its secrets" in result.stdout
+    assert "check_compose_policy: no violations" in result.stdout
+
+
+@pytest.mark.parametrize(("target", "variable"), STACKS)
+def test_stack_targets_stop_before_up_on_a_policy_violation(tmp_path, target, variable):
+    """KANAKKU_BIND_ADDRESS=0.0.0.0 in the real env file must not start the stack."""
+    config = valid_config()
+    config["services"]["caddy"]["ports"][0]["host_ip"] = "0.0.0.0"  # noqa: S104
+
+    result, calls = _start_stack(tmp_path, target, variable, config)
+
+    assert result.returncode != 0
+    assert "caddy: port 443->8443 binds to 0.0.0.0" in result.stderr
+    assert calls == ["compose config --format json"]
+
+
+@pytest.mark.parametrize(("target", "variable"), STACKS)
+def test_stack_targets_pin_the_host_ports_to_443_and_80(tmp_path, target, variable):
+    config = valid_config()
+    config["services"]["caddy"]["ports"].append(
+        {"target": 8443, "published": "9443", "host_ip": "127.0.0.1"}
+    )
+
+    result, calls = _start_stack(tmp_path, target, variable, config)
+
+    assert result.returncode != 0
+    assert "caddy: publishes host port 9443, which is not expected" in result.stderr
+    assert calls == ["compose config --format json"]
+
+
+@pytest.mark.parametrize(("target", "variable"), STACKS)
+def test_stack_targets_stop_before_up_when_a_secret_is_unreadable(
+    tmp_path, target, variable
+):
     """Docker Desktop hides unreadable secrets, so the check must run first."""
-    check = "python3 infra/scripts/check_secret_access.py"
-    assert _recipe(target) == [
-        f"{compose} config --format json | {check}",
-        f"{compose} up -d --wait",
-    ]
+    secret = tmp_path / "app_encryption_key"
+    secret.write_text("1:x\n", encoding="utf-8")
+    secret.chmod(0o600)
+    config = valid_config()
+    config["secrets"] = {"app_encryption_key": {"file": str(secret)}}
+    config["services"]["api"]["secrets"] = [{"source": "app_encryption_key"}]
+
+    result, calls = _start_stack(tmp_path, target, variable, config)
+
+    assert result.returncode != 0
+    assert "cannot read secret app_encryption_key" in result.stderr
+    assert calls == ["compose config --format json"]
 
 
 def test_lint_infra_checks_every_stack_from_the_example_env_files():
