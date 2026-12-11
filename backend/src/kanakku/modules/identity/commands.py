@@ -727,13 +727,16 @@ def confirm_totp_enrolment(
 
 @dataclass(frozen=True, slots=True)
 class OwnerCreated:
-    """What `create_owner` returns. The CLI shows it once and keeps nothing."""
+    """What `create_owner` returns. The CLI shows it once and keeps nothing.
+
+    The secret, its URI and the codes are left out of `repr`, as in `SignInOutcome`.
+    """
 
     owner_id: UUID
     login: str
-    totp_secret: str
-    provisioning_uri: str
-    recovery_codes: list[str]
+    totp_secret: str = field(repr=False)
+    provisioning_uri: str = field(repr=False)
+    recovery_codes: list[str] = field(repr=False)
 
 
 def _owner_exists(unit: UnitOfWork) -> bool:
