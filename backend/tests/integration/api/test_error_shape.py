@@ -171,7 +171,7 @@ def test_error_bodies_are_safe(error_cases):
             problems.append(f"type {body.get('type')!r}")
         if body.get("status") != case.status:
             problems.append(f"body status {body.get('status')!r}")
-        if body.get("correlation_id") != response.headers.get("X-Correlation-ID"):
+        if body.get("correlation_id") != response.headers["X-Correlation-ID"]:
             problems.append("correlation ID differs from the header")
         if case.status == 503 and response.headers.get("Retry-After") != "60":
             problems.append("no Retry-After: 60")

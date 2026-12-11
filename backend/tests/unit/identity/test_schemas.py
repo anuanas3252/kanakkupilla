@@ -98,6 +98,16 @@ def test_sign_in_repr_hides_the_credentials():
         assert secret not in text
 
 
+def test_sign_in_repr_hides_the_login():
+    # The owner may type the password into the login field by mistake.
+    typed = "fake-password-in-the-login-field"
+    request = SignInRequest.model_validate(
+        {"login": typed, "password": PASSWORD, "totp_code": "135790"}
+    )
+    assert request.login == typed
+    assert typed not in repr(request)
+
+
 def test_the_json_schema_marks_one_of_the_codes_as_optional():
     schema = SignInRequest.model_json_schema()
     assert set(schema["required"]) == {"login", "password"}

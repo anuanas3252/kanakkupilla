@@ -66,6 +66,8 @@ def route_inventory(app: FastAPI) -> list[InventoryRoute]:
             " so the security gate does not run for it"
         )
         assert context.path is not None
+        # A route with no methods would drop out of the inventory without a word.
+        assert context.methods, context.path
         inventory.extend(
             InventoryRoute(method, context.path)
             for method in sorted(context.methods or ())

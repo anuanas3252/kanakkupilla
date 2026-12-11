@@ -17,7 +17,9 @@ of the owner; the owner's recovery codes; and TOTP enrolments.
 Lock order. Whatever locks the owner row does so before it locks any session row, as
 `identity.open_session` does: `lock_owner` comes first in a credential change, and
 `revoke_sessions` takes it itself. No transaction holds a session row lock and then
-waits for the owner row, so two of them cannot deadlock.
+waits for the owner row, so two of them cannot deadlock. The admin
+`revoke_all_sessions_admin` updates session rows without the owner lock; PostgreSQL
+resolves a clash as 40P01.
 
 Every function takes the open unit of work of the caller, which owns the transaction.
 """
@@ -455,8 +457,9 @@ def lock_owner(unit: UnitOfWork, owner_id: UUID) -> bool:
 def lock_live_session(unit: UnitOfWork, *, owner_id: UUID, session_id: UUID) -> bool:
     """Lock the unrevoked session `session_id` of `owner_id`. True if it is one.
 
-    A credential change calls it after `lock_owner`, so a session that a concurrent
-    sign-in or revocation ended cannot go on to change a credential.
+    A credential change, revoke-all, and the start of a TOTP enrolment call it after
+    `lock_owner`, so a session that a concurrent sign-in or revocation ended cannot go
+    on to change a credential, revoke a session, or store an enrolment.
     """
     sessions = models.sessions
     row = unit.session.execute(
@@ -475,7 +478,9 @@ def bump_version(unit: UnitOfWork, *, owner_id: UUID) -> int:
     """Increment the owner's credential version and return the new one.
 
     Every credential change calls it, so a sign-in or step-up that checked the old
-    credentials can no longer write (KP003, `advance_totp_step`).
+    credentials can no longer write: a sign-in that checked the old credentials is
+    refused by `identity.open_session` (KP003), and a step-up by the version
+    predicate of `advance_totp_step`.
     """
     owners = models.owners
     version: int = unit.session.execute(

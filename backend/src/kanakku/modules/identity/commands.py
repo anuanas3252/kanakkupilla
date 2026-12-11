@@ -45,9 +45,10 @@ Lock order. `identity.open_session` locks the owner row and then the owner's ses
 and the gate's `resolve_session` runs in a transaction of its own. A command that
 holds a session row lock must never go on to wait for the owner row. `step_up` takes
 the owner row first (`advance_totp_step`) and the session row second;
-`revoke_sessions` locks the owner row before it revokes (the repository function does);
-`sign_out` touches one session row and never the owner row. Each transaction is short,
-and no Argon2 work runs inside one.
+`revoke_sessions` locks the owner row and then the caller's own session before it
+revokes, and when a concurrent sign-in with a recovery code revoked that session
+meanwhile, it gets 401 and revokes nothing; `sign_out` touches one session row and
+never the owner row. Each transaction is short, and no Argon2 work runs inside one.
 
 `step_up` is sign-in's second half (password, then TOTP) for a session that exists:
 
@@ -95,7 +96,9 @@ increments the version.
 
 TOTP re-enrolment has two steps. `start_totp_enrolment` makes a new secret, stores it
 sealed with `totp_enrolment_aad` (never the owner's AAD) for `TOTP_ENROLMENT_TTL`, and
-audits `auth.totp_enrolment_started`; it changes no credential and ends no session.
+audits `auth.totp_enrolment_started`; it changes no credential and ends no session. It
+first locks the owner row and then the caller's session, as a change does, so a
+session that was revoked meanwhile gets 401 and stores nothing.
 `confirm_totp_enrolment` proves that the authenticator holds the new secret:
 
 - An unknown enrolment, another owner's (RLS hides it), or one already confirmed is
@@ -419,11 +422,15 @@ def revoke_sessions(
     """Revoke the owner's sessions that are not revoked yet, and return how many.
 
     With `keep_current` the caller's own session stays. One event is audited
-    (`auth.sessions_revoked`, with the count and the flag), whatever the count.
+    (`auth.sessions_revoked`, with the count and the flag), whatever the count. Raise
+    `Unauthenticated` when the caller's session ended meanwhile: then nothing is
+    revoked, so a session that a recovery-code sign-in revoked cannot end the session
+    that sign-in opened.
     """
     session_id = session_id_of(principal)
     at = deps.clock.now()
     with deps.uow(principal) as unit:
+        _lock_for_change(unit, principal, session_id)
         count = repository.revoke_sessions(
             unit,
             owner_id=principal.owner_id,
@@ -604,9 +611,11 @@ def start_totp_enrolment(deps: IdentityDeps, principal: Principal) -> TotpEnrolm
     """Make a new TOTP secret and keep it pending until `confirm_totp_enrolment`.
 
     The secret is returned once and stored only sealed, with `totp_enrolment_aad`.
-    Nothing else changes: the owner's secret, the version and the sessions stay.
+    Nothing else changes: the owner's secret, the version and the sessions stay. Raise
+    `Unauthenticated` when the caller's session ended meanwhile, before anything is
+    stored.
     """
-    session_id_of(principal)
+    session_id = session_id_of(principal)
     owner_id = principal.owner_id
     enrolment_id = new_id()
     secret = new_totp_secret()
@@ -615,6 +624,7 @@ def start_totp_enrolment(deps: IdentityDeps, principal: Principal) -> TotpEnrolm
     )
     expires_at = deps.clock.now() + TOTP_ENROLMENT_TTL
     with deps.uow(principal) as unit:
+        _lock_for_change(unit, principal, session_id)
         credentials = repository.own_credentials(unit, owner_id)
         if credentials is None:
             raise Unauthenticated()
@@ -717,13 +727,16 @@ def confirm_totp_enrolment(
 
 @dataclass(frozen=True, slots=True)
 class OwnerCreated:
-    """What `create_owner` returns. The CLI shows it once and keeps nothing."""
+    """What `create_owner` returns. The CLI shows it once and keeps nothing.
+
+    The secret, its URI and the codes are left out of `repr`, as in `SignInOutcome`.
+    """
 
     owner_id: UUID
     login: str
-    totp_secret: str
-    provisioning_uri: str
-    recovery_codes: list[str]
+    totp_secret: str = field(repr=False)
+    provisioning_uri: str = field(repr=False)
+    recovery_codes: list[str] = field(repr=False)
 
 
 def _owner_exists(unit: UnitOfWork) -> bool:

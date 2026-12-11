@@ -547,7 +547,7 @@ def test_problem_response_for_an_unmapped_error_is_a_generic_500():
 
 
 def test_problem_responses_document_the_problem_media_type():
-    assert set(PROBLEM_RESPONSES) == {401, 403, 404, 409, 422, 428, 429, 503}
+    assert set(PROBLEM_RESPONSES) == {400, 401, 403, 404, 409, 422, 428, 429, 503}
     for response in PROBLEM_RESPONSES.values():
         assert response["description"]
         assert set(response["content"]) == {PROBLEM_JSON}

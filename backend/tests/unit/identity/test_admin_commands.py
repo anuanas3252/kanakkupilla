@@ -13,6 +13,7 @@ import pytest
 
 from kanakku.kernel.clock import FixedClock
 from kanakku.kernel.errors import ValidationFailed
+from kanakku.kernel.ids import new_id
 from kanakku.modules.identity import commands
 from kanakku.modules.identity.commands import create_owner, set_maintenance_admin
 from kanakku.platform.security.crypto import Sealer
@@ -72,3 +73,23 @@ def test_set_maintenance_admin_validates_the_reason_before_the_database(reason):
     [field_error] = error.value.errors
     assert field_error.loc == ("reason",)
     assert reason not in field_error.message
+
+
+def test_owner_created_repr_hides_the_secrets():
+    secret = "FAKESECRETFORREPRTEST234567ABCDE"
+    uri = f"otpauth://totp/Kanakkupilla:owner?secret={secret}&issuer=Kanakkupilla"
+    codes = ["fake-code-aaaa", "fake-code-bbbb"]
+    owner_id = new_id()
+    created = commands.OwnerCreated(
+        owner_id=owner_id,
+        login="owner",
+        totp_secret=secret,
+        provisioning_uri=uri,
+        recovery_codes=codes,
+    )
+    text = repr(created)
+    for value in (secret, uri, *codes):
+        assert value not in text
+    # The fields that are not secret are still shown.
+    assert str(owner_id) in text
+    assert "login='owner'" in text

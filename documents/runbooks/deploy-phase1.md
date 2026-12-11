@@ -59,7 +59,12 @@ Tick each item before you rely on the stack.
 - Never store the copy inside a backup that it protects. Backups arrive in M1. Remember this rule when you set them up.
 - If you rotate the key, add a new key version and keep the old one until a maintenance job has re-encrypted the data. Update your offline copy at the same time.
 
-Also keep the 10 recovery codes that `make create-owner` printed. They are the way back in if you lose the authenticator device. The server stores only their hashes. Nobody can show them again.
+**Keep the recovery codes and the TOTP secret offline.** `make create-owner` prints both once. The server stores only the hashes of the codes and an encrypted copy of the secret. Nobody can show them again.
+
+- A recovery code signs you in without the authenticator. It also revokes all your other sessions.
+- A session that you open with a recovery code cannot pass step-up, because step-up needs a TOTP code. So that session cannot change the password, regenerate the recovery codes, or enrol a new authenticator.
+- So store the TOTP secret (the `TOTP secret:` line) offline, next to the recovery codes. If you lose the authenticator device, add the secret to a new device. Then you can sign in and pass step-up as before.
+- There is no command that resets the TOTP secret. Whether to add one is an open owner decision (see Open decisions below).
 
 ## Upgrade
 
@@ -89,5 +94,6 @@ These are not decided in the documents. Do not assume an answer. Each one has an
 |---|---|---|
 | The off-site backup service, account, and region (any S3-compatible service) | PRD 17 (Off-site backup service, Exact data-residence regions); ARCHITECTURE 17.1 | M1, before real data |
 | Whether the session timeouts (30 minutes idle, 12 hours absolute) stay as they are | ARCHITECTURE 17.1; the defaults are in `prod.env.example` | M0 |
+| Whether an admin command resets the TOTP secret after a lost authenticator, or the owner relies on the offline copy of the secret | ARCHITECTURE 11.2 (Step-up, open item) | Not set |
 | Phase 2 hardware, including whether it has a GPU | ARCHITECTURE 17.1 | Before AI on private data at usable speed |
 | Queue sizing, delivery dates, and the other items of PRD 17 | PRD 17; DELIVERY | Their own milestones |

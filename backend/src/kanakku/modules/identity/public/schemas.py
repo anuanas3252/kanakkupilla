@@ -34,7 +34,8 @@ class SignInRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    login: str = Field(max_length=MAX_LOGIN_INPUT)
+    # The login is left out of `repr` too: the owner may type the password into it.
+    login: str = Field(max_length=MAX_LOGIN_INPUT, repr=False)
     password: str = Field(max_length=MAX_PASSWORD_INPUT, repr=False)
     totp_code: str | None = Field(default=None, pattern=TOTP_CODE_PATTERN, repr=False)
     recovery_code: str | None = Field(

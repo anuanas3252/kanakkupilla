@@ -145,6 +145,16 @@ def test_hash_is_argon2id_with_the_library_defaults(stored):
     )
 
 
+def test_the_hash_cost_never_drops_below_the_floor(stored):
+    # The test above follows the library defaults, so a release that lowers them
+    # would pass it. This floor does not move: Argon2id, 64 MiB, three passes.
+    for value in (stored, DUMMY_HASH):
+        parameters = argon2.extract_parameters(value)
+        assert parameters.type is argon2.Type.ID
+        assert parameters.memory_cost >= 65536
+        assert parameters.time_cost >= 3
+
+
 def test_hashes_of_one_password_differ_by_salt(stored):
     assert hash_password("correct horse battery") != stored
 

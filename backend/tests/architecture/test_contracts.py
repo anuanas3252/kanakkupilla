@@ -37,6 +37,19 @@ BROKEN_CASES = [
         "kanakku.kernel.bad -> kanakku.platform",
         id="kernel-imports-platform",
     ),
+    # The kernel forbids what a domain package forbids: a task queue and HTTP too.
+    pytest.param(
+        "kernel-is-pure",
+        {"kernel/bad.py": "import celery\n"},
+        "kanakku.kernel.bad -> celery",
+        id="kernel-imports-celery",
+    ),
+    pytest.param(
+        "kernel-is-pure",
+        {"kernel/bad.py": "from requests import get\n"},
+        "kanakku.kernel.bad -> requests",
+        id="kernel-imports-requests",
+    ),
     pytest.param(
         "platform-imports-no-module",
         {"platform/bad.py": "import kanakku.modules\n"},

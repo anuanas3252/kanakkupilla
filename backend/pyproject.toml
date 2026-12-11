@@ -92,6 +92,7 @@ id = "kernel-is-pure"
 name = "kernel imports no other kanakku package and no I/O library (rule 1)"
 type = "forbidden"
 source_modules = ["kanakku.kernel"]
+# The libraries are those of `domain-has-no-io` below: keep the two lists the same.
 forbidden_modules = [
     "kanakku.platform",
     "kanakku.modules",
@@ -101,7 +102,10 @@ forbidden_modules = [
     "fastapi",
     "starlette",
     "httpx",
+    "httpx2",
+    "requests",
     "alembic",
+    "celery",
 ]
 
 [[tool.importlinter.contracts]]
