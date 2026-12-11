@@ -343,6 +343,44 @@ def test_credential_changes_require_step_up(
     assert signed_in.get(SESSION).status_code == 200
 
 
+def test_a_recovery_code_session_cannot_pass_step_up(
+    api_client, owner, clock, migrator_engine
+):
+    """A session opened with a recovery code cannot change a credential.
+
+    This is deliberate for now. Step-up takes the password and a TOTP code, never a
+    recovery code, so an owner who lost the authenticator can sign in but cannot
+    re-enrol TOTP, regenerate the codes, or change the password. Whether an admin
+    command may reset the TOTP secret is an open owner decision (ARCHITECTURE 11.2).
+    """
+    opened = sign_in(api_client, owner, clock, recovery_code=owner.recovery_codes[0])
+    session = as_session(api_client, owner, opened)
+    before = owner_row(migrator_engine, owner.owner_id)
+    codes = rows(migrator_engine, CODE_ROWS, id=owner.owner_id)
+    # The sign-in burnt exactly one code: the session came from a recovery code.
+    assert [row.used_at is not None for row in codes].count(True) == 1
+
+    # Step-up takes no recovery code: not in a field of its own, not as the TOTP code.
+    for step_up_body in (
+        {"password": owner.password, "recovery_code": owner.recovery_codes[1]},
+        {"password": owner.password, "totp_code": owner.recovery_codes[1]},
+    ):
+        refused = session.post(STEP_UP, json=step_up_body)
+        assert refused.status_code == 422
+        assert problem(refused)["code"] == "validation_failed"
+    assert session.get(SESSION).json()["step_up_valid_until"] is None
+
+    for name in CHANGE_NAMES:
+        path, body = change_request(name)
+        response = session.post(path, json=body)
+        assert response.status_code == 401, name
+        assert problem(response)["code"] == "step_up_required"
+    # Nothing changed, and the step-up attempts burnt no code.
+    assert_no_credential_change(migrator_engine, owner, before, codes)
+    assert rows(migrator_engine, ENROLMENT_ROWS) == []
+    assert session.get(SESSION).status_code == 200
+
+
 @pytest.mark.parametrize("name", CHANGE_NAMES)
 def test_credential_changes_need_a_session(api_client, owner, name):
     path, body = change_request(name)
