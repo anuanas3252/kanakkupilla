@@ -150,6 +150,20 @@ These come from PRD Section 17 and ARCHITECTURE 17.1. The owner decides each one
 - Tests pass for: ACC-01 to ACC-03, SEC-04, SEC-05, the route inventory, CSRF and Origin, forced RLS, role attributes, role privileges, append-only audit, log redaction, compose policy, and response headers.
 - IT-15 passes for the core subset. IT-20 passes for its session, revocation, CSRF, Origin, and service-role parts.
 
+**Status (2026-12-11).** M0 is built on branch `m0-foundation` and checked on a clean clone of commit `7115512`. This check passed:
+
+- `make setup-secrets ENV=prod`, `make build`, and `make up` start `postgres`, `api`, and `caddy` healthy, and `migrate` exits 0. `docker ps` shows only `127.0.0.1:80` and `127.0.0.1:443`, both on `caddy`.
+- The owner was created through the admin CLI with the password on stdin. A scripted sign-in through Caddy with a password and a computed TOTP code returned 200. The cookie is `__Host-kp_session` with `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`. The security headers are present. One session shows as the current one. Sign-out without the CSRF token returns 403, and with it returns 204. The session then returns 401.
+- `make ci` passes in order: static checks, 38 architecture tests, 1,505 backend tests, 599 web tests, 8 contract tests, 594 integration tests, the dependency, static, secret, image, and licence scans, the image build, the design-bundle and style-injection checks, and 21 end-to-end tests. The acceptance report lists 52 scenarios, none due (M0 owns none).
+
+**Not run, because it needs the owner:**
+
+- The CI run on a pushed branch. No push was made. The first run on a native Docker Engine is the first test of ADR 0003 on Linux without Docker Desktop, and of the `/_design` screenshot baselines, which were made on Ubuntu 26.04 while CI uses 24.04. Push the branch, open a pull request into `dev`, and merge only on four green jobs.
+- A browser sign-in with the owner's own authenticator, and the interactive `make create-owner` password prompt. The scripted check used the same API and the same CLI with `--password-stdin`.
+- A look at forced-colours contrast on `/_design`. The axe contrast rule is off in that one run (T32).
+
+The open owner decisions are in Appendix C, items 13 and 14. The CVE-2026-78661 exception expires on 2027-01-09.
+
 ## 6. M1 Financial Core (DLV-02)
 
 **Goal.** Post, reverse, correct, transfer, and reconcile multi-currency entries, with the balance enforced in PostgreSQL. Show basic reports and a dashboard. Take an off-site database backup that restores. After this gate, real data may enter (AD-30).
