@@ -23,6 +23,17 @@ gives the same answer on both:
 setup_secrets.py writes mode 0640, so the way in is the group: api and migrate join
 the group of the files with `group_add: [${KANAKKU_SECRETS_GID}]`.
 
+The check also keeps the files closed to every other host user (SR-10, ADR 0003). It
+refuses:
+
+- a secret file with any "others" bit (a file copied under umask 022 is 0644, and every
+  local user reads it);
+- a secret file in a directory with any group or "others" bit (the directory must be
+  0700);
+- a secret file in group 0, and a service that is not root but has gid 0 in `user` or
+  `group_add` (`sudo make setup-secrets` leaves gid 0 on the files, so `api` would join
+  the root group). postgres runs as root by design, so its own gid 0 is no finding.
+
 Exit status: 0 when every service can read its secrets, 1 when one cannot (or a file
 is missing), 2 when the input is not a resolved Compose config. Standard library only.
 """
@@ -36,6 +47,8 @@ from collections.abc import Sequence
 from typing import Any
 
 ROOT = 0
+OTHERS_BITS = 0o007
+GROUP_AND_OTHERS_BITS = 0o077
 OVERRIDE_CAPS = frozenset({"DAC_OVERRIDE", "DAC_READ_SEARCH"})
 
 
@@ -83,6 +96,56 @@ def _overrides(service: dict[str, Any], uid: int) -> bool:
     return uid == ROOT and bool(caps & OVERRIDE_CAPS)
 
 
+def _exposure(source: str, path: str, info: os.stat_result) -> list[str]:
+    """SR-10: the file and its directory stay closed to every other host user."""
+    problems: list[str] = []
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & OTHERS_BITS:
+        problems.append(
+            f"secret {source}: {path} has mode {mode:04o}, which gives other host "
+            f"users access. Run make setup-secrets (it sets mode 0640)"
+        )
+    directory = os.path.dirname(os.path.abspath(path))
+    directory_mode = stat.S_IMODE(os.stat(directory).st_mode)
+    if directory_mode & GROUP_AND_OTHERS_BITS:
+        problems.append(
+            f"secret {source}: its directory {directory} has mode "
+            f"{directory_mode:04o}; it must be 0700, so other host users cannot "
+            f"reach the file. Run make setup-secrets"
+        )
+    if info.st_gid == ROOT:
+        problems.append(
+            f"secret {source}: {path} has gid 0 (the root group). Give the files "
+            f"to a group that is not root, and set KANAKKU_SECRETS_GID to its gid"
+        )
+    return problems
+
+
+def _used_secrets(config: dict[str, Any]) -> list[str]:
+    """The names of the secrets that some service mounts, each once, in order."""
+    names: dict[str, None] = {}
+    for service in (config.get("services") or {}).values():
+        for secret in service.get("secrets") or []:
+            names[secret.get("source")] = None
+    return list(names)
+
+
+def _files(config: dict[str, Any]) -> list[str]:
+    """Check each mounted secret file once, however many services mount it."""
+    definitions: dict[str, Any] = config.get("secrets") or {}
+    problems: list[str] = []
+    for source in _used_secrets(config):
+        path = (definitions.get(source) or {}).get("file")
+        if path is None:
+            continue
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            continue
+        problems += _exposure(source, path, info)
+    return problems
+
+
 def _service(
     name: str, service: dict[str, Any], definitions: dict[str, Any]
 ) -> list[str]:
@@ -94,6 +157,11 @@ def _service(
     except IdentityError as error:
         return [f"{name}: {error}"]
     problems: list[str] = []
+    if uid != ROOT and ROOT in groups:
+        problems.append(
+            f"{name}: runs in the root group (gid 0) through user or group_add; use "
+            f"a gid that is not 0 (KANAKKU_SECRETS_GID must not be 0)"
+        )
     for secret in secrets:
         source = secret.get("source")
         path = (definitions.get(source) or {}).get("file")
@@ -121,12 +189,13 @@ def _service(
 
 
 def check_secret_access(config: dict[str, Any]) -> list[str]:
-    """Return one message per secret that a service could not read."""
+    """Return one message per secret that a service could not read, and per secret
+    file, directory or service that SR-10 does not allow."""
     definitions: dict[str, Any] = config.get("secrets") or {}
     problems: list[str] = []
     for name, service in (config.get("services") or {}).items():
         problems += _service(name, service, definitions)
-    return problems
+    return problems + _files(config)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
