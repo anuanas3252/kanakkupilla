@@ -1153,7 +1153,8 @@ def test_a_recovery_code_sign_in_that_goes_first_makes_the_change_wait(
 ):
     """The sign-in holds the owner row and has revoked the other sessions. The change
     (a password change or revoke-all) waits for the owner row, not a session row, and
-    runs after the sign-in commits: no deadlock."""
+    runs after the sign-in commits: no deadlock. The sign-in revoked the session that
+    asked for the change, so the change is refused."""
     deps = deps_of(signed_in)
     principal = principal_of(migrator_engine, signed_in)
     opening = recovery_opening(api_uow, signed_in.owner, clock)
@@ -1171,15 +1172,9 @@ def test_a_recovery_code_sign_in_that_goes_first_makes_the_change_wait(
     # The change waited on the owner row: that was its first lock.
     assert spy.calls[0] == ("change", "lock_owner")
     revoked = {row.id: row.revoked_at for row in rows(migrator_engine, SESSION_ROWS)}
-    if change == "password":
-        # The sign-in revoked the session that asked for the change: it is refused.
-        assert isinstance(racer.outcome.get("error"), Unauthenticated)
-        assert owner_row(migrator_engine, signed_in.owner.owner_id).version == 1
-        assert revoked[opening.session_id] is None
-    else:
-        # Revoke-all ran after the sign-in, so it also ended the session it opened.
-        assert racer.outcome == {"result": 1}
-        assert revoked[opening.session_id] == clock.now()
+    assert isinstance(racer.outcome.get("error"), Unauthenticated), racer.outcome
+    assert owner_row(migrator_engine, signed_in.owner.owner_id).version == 1
+    assert revoked[opening.session_id] is None
     assert revoked[principal.session_id] == clock.now()
 
 
@@ -1228,6 +1223,55 @@ def test_a_change_that_goes_first_makes_the_recovery_code_sign_in_wait(
         assert "error" not in sign_in_racer.outcome, sign_in_racer.outcome
         assert revoked[opening.session_id] is None
         assert revoked[principal.session_id] == clock.now()
+
+
+def own_command(
+    name: str, deps: IdentityDeps, principal: Principal
+) -> Callable[[], object]:
+    """A command of `principal`'s session that changes no credential."""
+    if name == "revoke-all":
+        return lambda: commands.revoke_sessions(deps, principal, keep_current=True)
+    return lambda: commands.start_totp_enrolment(deps, principal)
+
+
+@pytest.mark.parametrize("command", ["revoke-all", "totp-enrolment"])
+def test_a_command_whose_session_is_revoked_while_it_waits_changes_nothing(
+    signed_in, api_uow, clock, migrator_engine, monkeypatch, *, command
+):
+    """A recovery-code sign-in holds the owner row and has revoked the caller's
+    session. The caller's command waits for the owner row, then finds its own session
+    revoked: 401, and the session that the sign-in opened stays as it is."""
+    deps = deps_of(signed_in)
+    principal = principal_of(migrator_engine, signed_in)
+    before = owner_row(migrator_engine, signed_in.owner.owner_id)
+    opening = recovery_opening(api_uow, signed_in.owner, clock)
+    racers = {"command": Racer("command", own_command(command, deps, principal))}
+    spy = LockSpy(monkeypatch, racers, holder="sign-in")
+    racer = racers["command"]
+    try:
+        with api_uow(None) as unit:
+            repository.open_session(unit, opening)
+            racer.start()
+            wait_until_blocked(migrator_engine, racer)
+            unit.commit()
+    finally:
+        racer.join()
+    error = racer.outcome.get("error")
+    assert isinstance(error, Unauthenticated), racer.outcome
+    assert error.code == "unauthenticated"
+    # Only the sign-in revoked a session: the caller's. Its new session is live.
+    revoked = {row.id: row.revoked_at for row in rows(migrator_engine, SESSION_ROWS)}
+    assert revoked == {principal.session_id: clock.now(), opening.session_id: None}
+    # The command wrote nothing: no enrolment, no audit event, no credential.
+    assert rows(migrator_engine, ENROLMENT_ROWS) == []
+    actions = {row.action for row in rows(migrator_engine, AUDIT_ROWS)}
+    assert not actions & {"auth.sessions_revoked", "auth.totp_enrolment_started"}
+    assert owner_row(migrator_engine, signed_in.owner.owner_id) == before
+    # The command waited on the owner row, then checked its own session.
+    assert spy.calls[:2] == [
+        ("command", "lock_owner"),
+        ("command", "lock_live_session"),
+    ]
 
 
 # --- Nothing leaks --------------------------------------------------------------------

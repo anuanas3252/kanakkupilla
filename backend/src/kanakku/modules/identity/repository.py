@@ -455,8 +455,9 @@ def lock_owner(unit: UnitOfWork, owner_id: UUID) -> bool:
 def lock_live_session(unit: UnitOfWork, *, owner_id: UUID, session_id: UUID) -> bool:
     """Lock the unrevoked session `session_id` of `owner_id`. True if it is one.
 
-    A credential change calls it after `lock_owner`, so a session that a concurrent
-    sign-in or revocation ended cannot go on to change a credential.
+    A credential change, revoke-all, and the start of a TOTP enrolment call it after
+    `lock_owner`, so a session that a concurrent sign-in or revocation ended cannot go
+    on to change a credential, revoke a session, or store an enrolment.
     """
     sessions = models.sessions
     row = unit.session.execute(
