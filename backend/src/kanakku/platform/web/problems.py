@@ -5,11 +5,13 @@ only place that turns them into responses. Every error response is
 `application/problem+json` with the keys `type`, `title`, `status`, `code`, `detail`,
 `correlation_id`, and `errors`, and it carries `X-Correlation-ID`.
 
-A response never holds the submitted input, a traceback, or an exception message
-(SR-20):
+A response holds field locations and fixed messages. It never holds a submitted value,
+a traceback, or an exception message (SR-20):
 
-- A validation error keeps the field path, the error code, and a message that cannot
-  quote the input. Only messages that pydantic builds from the schema are passed on.
+- A validation error keeps the field location, the error code, and a message that
+  cannot quote the input. Only messages that pydantic builds from the schema are
+  passed on. The location is the client's own path: for an unknown field it ends with
+  the key that the client sent.
 - A 500 is generic. The log line `unexpected_error` holds the exception type and its
   frames.
 """
