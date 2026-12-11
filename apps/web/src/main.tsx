@@ -1,3 +1,5 @@
+// First: zod must be jitless before any module builds a schema (SR-24, see zodConfig.ts).
+import "./shared/lib/zodConfig";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
