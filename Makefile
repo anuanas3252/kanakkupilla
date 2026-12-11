@@ -250,19 +250,56 @@ down: ## Stop the production and development stacks (the data volumes stay)
 migrate: ## Run the database migrations of the production stack once (as kanakku_migrator)
 	$(PROD_COMPOSE) run --rm migrate
 
-# SR-30, CMP-03: the resolved production and development configs must pass the container
-# policy (check_compose_policy.py). The real env files are ignored by Git, so this reads the
-# .example files. Compose reads an env file only to fill in variables, and resolves the paths
-# in it against the directory of compose.yaml, so the examples give the same config as a copy.
-# `config` only renders the files: it needs the Docker CLI with Compose, not a running daemon.
+# SR-30, CMP-03: the resolved production, development and end-to-end configs must pass the
+# container policy (check_compose_policy.py). The real env files are ignored by Git, so this
+# reads the .example files. Compose reads an env file only to fill in variables, and resolves
+# the paths in it against the directory of compose.yaml, so the examples give the same config
+# as a copy. `config` only renders the files: it needs the Docker CLI with Compose, not a
+# running daemon. --ports pins the host ports of each stack (G8b): the end-to-end stack must
+# replace 443 and 80, not add to them, so it can run next to the others.
 .PHONY: lint-infra
-lint-infra: ## Check the production and development Compose configs against the container policy
+lint-infra: ## Check the production, development and end-to-end Compose configs against the container policy
 	docker compose -p kanakku-prod --env-file infra/compose/env/prod.env.example \
 		-f infra/compose/compose.yaml config --format json \
-		| python3 infra/scripts/check_compose_policy.py
+		| python3 infra/scripts/check_compose_policy.py --ports 443,80
 	docker compose -p kanakku-dev --env-file infra/compose/env/dev.env.example \
 		-f infra/compose/compose.yaml -f infra/compose/compose.dev.yaml config --format json \
-		| python3 infra/scripts/check_compose_policy.py
+		| python3 infra/scripts/check_compose_policy.py --ports 443,80
+	docker compose -p kanakku-e2e --env-file infra/compose/env/e2e.env.example \
+		-f infra/compose/compose.yaml -f infra/compose/compose.e2e.yaml config --format json \
+		| python3 infra/scripts/check_compose_policy.py --ports 9443,9080
+
+# --- End-to-end tests (TEST 4.3, ruling T32) ---
+# `make test-e2e` runs the Playwright tests in apps/web/e2e (needs Chromium:
+# `pnpm --filter web exec playwright install chromium`). In order:
+#   1. setup-secrets ENV=test: the e2e stack reads the secrets of infra/secrets/test.
+#   2. build: the kanakku/ images, tagged IMAGE_TAG.
+#   3. A fresh e2e.env from e2e.env.example, then the secret pre-flight of `make up`
+#      (check_secret_access.py), with KANAKKU_SECRETS_GID set to the `id -g` of the user who
+#      runs this, the user whose setup-secrets made the files. Compose takes a variable from
+#      the environment before the env file.
+#   4. Compose project kanakku-e2e (compose.yaml and compose.e2e.yaml) `up --wait`: production
+#      images and settings, https://e2e.kanakku.localhost:9443, host ports 9443 and 9080 only.
+#   5. Playwright, every project. The `stack` project creates the owner with the command in
+#      KANAKKU_E2E_COMPOSE, so it runs no Docker command of its own making. The `design`
+#      project needs no stack: Playwright starts the Vite dev server on 127.0.0.1:5173.
+#   6. `down -v`: the EXIT trap removes the stack and its volumes whatever happens after the
+#      pre-flight (a failed start, failed tests, or Ctrl-C), and bash keeps the exit status.
+# One run at a time: the stack has fixed ports.
+E2E_ENV_EXAMPLE := infra/compose/env/e2e.env.example
+E2E_ENV_FILE := infra/compose/env/e2e.env
+E2E_COMPOSE := docker compose -p kanakku-e2e --env-file $(E2E_ENV_FILE) -f infra/compose/compose.yaml -f infra/compose/compose.e2e.yaml
+
+.PHONY: test-e2e
+test-e2e: ## Build the images, run the Playwright tests on a fresh kanakku-e2e stack, then always remove it
+	$(MAKE) --no-print-directory setup-secrets ENV=test
+	$(MAKE) --no-print-directory build
+	cp $(E2E_ENV_EXAMPLE) $(E2E_ENV_FILE)
+	export KANAKKU_SECRETS_GID="$$(id -g)"; \
+	$(E2E_COMPOSE) config --format json | python3 infra/scripts/check_secret_access.py; \
+	trap '$(E2E_COMPOSE) down -v --remove-orphans' EXIT; \
+	$(E2E_COMPOSE) up -d --wait --wait-timeout 300; \
+	KANAKKU_E2E_COMPOSE="$(E2E_COMPOSE)" $(PNPM_WEB) exec playwright test
 
 # --- CI gate and acceptance tests (TEST 4.3 and 7, ARCHITECTURE 15) ---
 # `make ci` runs the same gates as the CI workflow, in the order of ARCHITECTURE 15. It stops at

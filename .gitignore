@@ -231,4 +231,6 @@ node_modules/
 apps/web/dist/
 apps/web/playwright-report/
 apps/web/test-results/
+# The e2e setup keeps the throwaway owner's credentials here during a run (apps/web/e2e).
+apps/web/e2e/.state/
 .pnpm-store/

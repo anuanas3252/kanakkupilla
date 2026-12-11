@@ -1,0 +1,20 @@
+# The end-to-end test stack (TEST 4.3). `make test-e2e` runs the production composition
+# (compose.yaml) with this file on top, as Compose project kanakku-e2e, with
+# infra/compose/env/e2e.env, then always removes it with `down -v`. Use the Makefile, which
+# names the project on every command.
+#
+# Only the published ports differ from production. caddy publishes 127.0.0.1:9443 (HTTPS, the
+# base URL of the Playwright `stack` project) and 127.0.0.1:9080 (plain HTTP, for the redirect
+# test), never 443 or 80, so it cannot clash with a production or development stack. Its
+# volumes and networks carry the kanakku-e2e_ prefix. It shares nothing with the integration
+# test stack (project kanakku-test, 127.0.0.1:55432) but the secret files of
+# infra/secrets/test, which both only read.
+name: kanakku-e2e
+
+services:
+  caddy:
+    # !override replaces the port list of compose.yaml. Without it, Compose would add these
+    # ports to 443 and 80. `make lint-infra` checks the resolved list (--ports).
+    ports: !override
+      - "${KANAKKU_BIND_ADDRESS:?set it in the env file}:9443:8443"
+      - "${KANAKKU_BIND_ADDRESS:?set it in the env file}:9080:8080"
