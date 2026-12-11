@@ -8,6 +8,7 @@ This file lists the findings of `make scan` that the owner has accepted for a li
 - Add a row only with the owner's approval.
 - Every row needs all six columns. No cell may be empty.
 - ID is the advisory ID that the scanner prints, for example a GHSA, CVE, or PYSEC number. It is one token with no spaces. `pip-audit` receives every ID that has not expired as `--ignore-vuln`, and `trivy` receives them in its ignore file. An ID applies wherever a scanner reports it, so name the image or package in Finding.
+- Only `pip-audit` and `trivy` read this file. `pnpm audit`, Bandit, and gitleaks do not. A row here cannot silence a finding from those three tools.
 - Finding says what is affected: the package and version, or the image, and what the advisory says.
 - Owner is the person who accepted the risk.
 - Reason says why the finding cannot be fixed now, and what would remove it.

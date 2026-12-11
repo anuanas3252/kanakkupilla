@@ -20,6 +20,12 @@ infra/compose
 **/*.pem
 **/*.key
 
+# The e2e setup keeps the throwaway owner's password, TOTP secret and recovery codes here during
+# a run, and an interrupted run leaves them behind. Git ignores the folder too. Ignore only this
+# folder, not apps/web/e2e: `pnpm --filter web build` runs `tsc --noEmit`, which checks
+# playwright.config.ts, and that file imports e2e/stack.ts.
+apps/web/e2e/.state
+
 # Documents are not part of any image.
 documents
 

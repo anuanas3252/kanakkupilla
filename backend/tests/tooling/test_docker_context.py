@@ -289,3 +289,42 @@ def test_dockerignore_keeps_the_package_sources_in_the_build_context():
             f"packages/{name}/src/generated/sdk.gen.ts",
         ):
             assert not is_ignored(ignore, path), path
+
+
+# --- secrets that Git ignores stay out of the build context too (SR-10) ---
+
+GITIGNORE = REPO_ROOT / ".gitignore"
+PLAYWRIGHT_CONFIG = REPO_ROOT / "apps" / "web" / "playwright.config.ts"
+
+# One file in each secret-bearing path that .gitignore lists. An interrupted
+# `make test-e2e` leaves apps/web/e2e/.state/owner.json behind: the e2e owner's
+# password, TOTP secret and recovery codes.
+SECRET_BEARING_PATHS = [
+    "infra/secrets/prod/pg_superuser_password",
+    "infra/compose/env/prod.env",
+    "apps/web/e2e/.state/owner.json",
+]
+
+
+@pytest.mark.parametrize("path", SECRET_BEARING_PATHS)
+def test_every_secret_bearing_git_ignored_path_is_docker_ignored(path):
+    git = GITIGNORE.read_text(encoding="utf-8")
+    docker = DOCKERIGNORE.read_text(encoding="utf-8")
+
+    assert is_ignored(git, path), f".gitignore must list {path}"
+    assert is_ignored(docker, path), (
+        f".dockerignore must list {path}, or an image build sends it in the context"
+    )
+
+
+def test_dockerignore_keeps_the_e2e_modules_that_the_web_build_imports():
+    """`pnpm --filter web build` runs `tsc --noEmit`, which checks playwright.config.ts.
+    It imports ./e2e/stack, so the build fails when the whole e2e folder is ignored."""
+    config = PLAYWRIGHT_CONFIG.read_text(encoding="utf-8")
+    modules = re.findall(r'from "\./(e2e/[^"]+)"', config)
+    ignore = DOCKERIGNORE.read_text(encoding="utf-8")
+
+    assert modules, "playwright.config.ts no longer imports from e2e: update this test"
+    for module in modules:
+        assert (PLAYWRIGHT_CONFIG.parent / f"{module}.ts").is_file(), module
+        assert not is_ignored(ignore, f"apps/web/{module}.ts"), module

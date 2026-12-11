@@ -16,7 +16,7 @@ The `migrate` service then mounts the `kanakku_migrator` password and the app en
 ## Decision
 
 1. Every service whose image starts with `kanakku/` sets `pull_policy: never` in `infra/compose/compose.yaml`: `migrate`, `api` and `caddy`. `compose.dev.yaml` adds no `kanakku/` image, so the development stack inherits it. Its `web-dev` service uses a `node` image pinned by digest. Compose then stops with "No such image" when the tag is missing and never contacts a registry.
-2. Rule 6 of `infra/scripts/check_compose_policy.py` enforces it. A `kanakku/` image without `pull_policy: never` is a violation that names the service. Every other image must still be pinned with `@sha256:<digest>`. `make lint-infra` runs the rule on the resolved production and development configs, and `make ci` runs `make lint-infra`.
+2. Rule 6 of `infra/scripts/check_compose_policy.py` enforces it. A `kanakku/` image without `pull_policy: never` is a violation that names the service. Every other image must still be pinned with `@sha256:<digest>`. `make lint-infra` runs the rule on the resolved production, development and end-to-end configs, and `make ci` runs `make lint-infra`. `make up` and `make dev` run the same policy check on the config of the real env file before they start the stack.
 3. The images come only from `make build` (tag `IMAGE_TAG`, default `dev`). `make up` and `make dev` run the images that the build tagged. A fresh clone must run `make build` first, and the README and the runbook say so.
 
 ## Consequences
@@ -26,6 +26,7 @@ The `migrate` service then mounts the `kanakku_migrator` password and the app en
 - The policy test `backend/tests/tooling/test_compose_policy.py` pins the rule: `test_policy_rejects_kanakku_image_without_pull_never` removes the line, or sets `missing`, `always` or `build`, on each of the three services, and expects exactly one violation.
 - The rule checks the name prefix only. A look-alike prefix such as `kanakku-evil/` still needs a digest pin.
 - Every other image in the compose files is pinned by digest (the same rule), so a pull of those is reproducible.
+- The `apk upgrade` layer in `infra/images/caddy-web/Dockerfile` is not reproducible from the pinned digest. It installs the Alpine security patches that are newer than the pinned base image. The set of patches changes over time, so two builds on different days can differ. The digest still fixes the base layer, and `make scan` checks the result.
 
 ## Options considered
 

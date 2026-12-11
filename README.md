@@ -8,7 +8,7 @@ Run `make help` to list the available commands. Every command in this file runs 
 
 ## Prerequisites
 
-- Docker with Compose v2 (the `docker compose` command).
+- Docker with a recent Compose v2 (the `docker compose` command). The end-to-end stack uses the `!override` merge tag, and the health checks use `start_interval`, so keep Docker Engine and Compose up to date.
 - `uv`. It installs the Python version that the backend needs (3.14) the first time you use it.
 - Node.js LTS. The exact version is in `.node-version`.
 - `pnpm`. The exact version is the `packageManager` field in `package.json`. Run `corepack enable` and Corepack installs that version.
@@ -83,10 +83,13 @@ The development stack is a separate Compose project, `kanakku-dev`, with its own
 ```bash
 make setup-secrets ENV=dev
 cp -n infra/compose/env/dev.env.example infra/compose/env/dev.env
+make build
 make dev
 ```
 
-Set `KANAKKU_SECRETS_GID` in `dev.env` in the same way. Trust the CA of the development stack as for production. Its `cp` command takes the development project and files:
+`make build` comes first because the stacks never pull the `kanakku/` images. On a fresh clone, `make dev` stops with "No such image" without it.
+
+Set `KANAKKU_SECRETS_GID` in `dev.env` in the same way. The `web-dev` service runs as uid 1000 (the `node` user), so on a native Docker Engine that uid must own the repository, as the first user of a Linux host does. Its network is internal, so it cannot download `pnpm`. It runs the release that `package.json` names from the host's Corepack cache, which the compose file mounts read-only from `${COREPACK_HOME:-$HOME/.cache/node/corepack}`. Install the web dependencies on the host first (see Prerequisites), so that the cache holds that release. Trust the CA of the development stack as for production. Its `cp` command takes the development project and files:
 
 ```bash
 docker compose -p kanakku-dev --env-file infra/compose/env/dev.env \
@@ -102,12 +105,13 @@ Before you push, run `make ci` (see below).
 |---|---|
 | `make setup-secrets ENV=<dev\|test\|prod>` | creates the missing secret files in `infra/secrets/<env>` and never overwrites a value |
 | `make build` | builds the `kanakku/api` and `kanakku/caddy-web` images and checks them. The stacks never pull these images, so run it before `make up` or `make dev` |
-| `make up` | starts the production stack (`kanakku-prod`): migrate, then `api` and `caddy`, and waits until they are healthy. It first checks that every container can read its secret files |
-| `make dev` | starts the development stack (`kanakku-dev`) in the same way |
+| `make up` | starts the production stack (`kanakku-prod`): migrate, then `api` and `caddy`, and waits until they are healthy. It first checks that every container can read its secret files, that no other host user can, and that the config of your `prod.env` passes the Compose policy (for example, it refuses `KANAKKU_BIND_ADDRESS=0.0.0.0`) |
+| `make dev` | starts the development stack (`kanakku-dev`) in the same way, with the `dev.env` file |
 | `make down` | stops the production and development stacks. The data volumes stay |
 | `make migrate` | runs the database migrations of the production stack once, as `kanakku_migrator` |
 | `make create-owner LOGIN=<name>` | creates the single owner. It asks for the password, then shows the authenticator secret and the recovery codes once |
 | `make maintenance-on`, `make maintenance-off` | turns maintenance mode on (optional `REASON="one line"`) or off. While it is on, unsafe requests get `503`, except sign-out |
+| `make revoke-sessions` | revokes every session of the owner, so the owner must sign in again. It is step 1 of the incident response in `documents/SECURITY.md` |
 | `make gen-client` | exports the OpenAPI document and regenerates the web client in `packages/api-client`. Commit the result |
 
 ## Tests and checks
@@ -119,7 +123,7 @@ Run the first block after every change. The Docker blocks start only our own Com
 | `make lint` | ruff on the backend and `infra/scripts`, ESLint, and the raw-colour check |
 | `make typecheck` | mypy strict on the backend, its tests and `infra/scripts`, and `tsc` on the web app |
 | `make boundaries` | the import-linter contracts and the architecture tests |
-| `make lint-infra` | the Compose policy check (published ports, capabilities, internal networks, image pinning and `pull_policy: never` for `kanakku/` images, non-root users, health checks) |
+| `make lint-infra` | the Compose policy check on the production, development and end-to-end configs, from their `.example` env files: published ports and the exact host ports of each stack (443 and 80, and 9443 and 9080 for end-to-end), capabilities, internal networks, image pinning and `pull_policy: never` for `kanakku/` images, literal secrets in the environment, non-root users, health checks, and log rotation |
 | `make test-unit` | backend unit and tooling tests, then the web unit tests |
 | `make test-property` | Hypothesis tests. None exist until M1 |
 | `make test-contract` | the OpenAPI snapshot, then a check that regenerating the web client changes nothing. The Schemathesis fuzz run is part of `make test-int` |

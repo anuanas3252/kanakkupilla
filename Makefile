@@ -205,7 +205,7 @@ scan: build ## Scan dependencies, source, secrets, images and licences; fail on 
 PROD_COMPOSE := docker compose -p kanakku-prod --env-file infra/compose/env/prod.env -f infra/compose/compose.yaml
 KANAKKU_CLI := $(PROD_COMPOSE) run --rm migrate kanakku-cli
 
-.PHONY: create-owner maintenance-on maintenance-off
+.PHONY: create-owner maintenance-on maintenance-off revoke-sessions
 create-owner: ## Create the single owner for LOGIN=<name> (asks for the password; shows the TOTP secret and codes once)
 	@test -n "$${LOGIN:-}" || { echo "usage: make create-owner LOGIN=<name>" >&2; exit 2; }
 	$(KANAKKU_CLI) create-owner --login "$$LOGIN"
@@ -216,16 +216,25 @@ maintenance-on: ## Turn maintenance mode on, so unsafe requests get 503 (optiona
 maintenance-off: ## Turn maintenance mode off
 	$(KANAKKU_CLI) maintenance off
 
+# Incident step 1 (SECURITY 8): the owner must sign in again. It prints no secret.
+revoke-sessions: ## Revoke every session of the owner (incident step 1, SECURITY 8)
+	$(KANAKKU_CLI) revoke-sessions
+
 # --- Compose stacks (ARCHITECTURE 14.2) ---
 # Production is project kanakku-prod with infra/compose/env/prod.env. Development is
 # kanakku-dev with dev.env and compose.dev.yaml on top: its own volumes, secrets and host
 # name. Both publish 127.0.0.1:80 and :443, so run one at a time. First create the secrets
 # (make setup-secrets ENV=prod or ENV=dev) and copy the env file from its .example.
 #
-# Before a stack starts, check_secret_access.py checks that every service can read its secret
-# files the way a native Docker Engine decides it (mode, owner, group). Docker Desktop shows
-# every mounted file as owned by the reader, so a wrong mode or KANAKKU_SECRETS_GID would
-# only fail on a native engine (CI, a Linux server).
+# Before a stack starts, the recipe renders the config of the real env file once and checks it
+# twice. check_secret_access.py checks that every service can read its secret files the way a
+# native Docker Engine decides it (mode, owner, group), and that no other host user can reach
+# them. Docker Desktop shows every mounted file as owned by the reader, so a wrong mode or
+# KANAKKU_SECRETS_GID would only fail on a native engine (CI, a Linux server).
+# check_compose_policy.py checks the same config against the container policy (SR-30) with
+# the host ports of the stack (443 and 80), so a setting in prod.env or dev.env, such as
+# KANAKKU_BIND_ADDRESS=0.0.0.0, cannot publish the stack on every interface. `make lint-infra`
+# reads only the .example env files. A violation stops the recipe before `up`.
 #
 # The stacks run the images that `make build` tagged IMAGE_TAG (default dev).
 export KANAKKU_IMAGE_TAG = $(IMAGE_TAG)
@@ -233,11 +242,15 @@ DEV_COMPOSE := docker compose -p kanakku-dev --env-file infra/compose/env/dev.en
 
 .PHONY: up dev down migrate
 up: ## Start the production stack (kanakku-prod): migrate, then api and caddy; wait until healthy
-	$(PROD_COMPOSE) config --format json | python3 infra/scripts/check_secret_access.py
+	cfg="$$($(PROD_COMPOSE) config --format json)"; \
+	python3 infra/scripts/check_secret_access.py <<<"$$cfg"; \
+	python3 infra/scripts/check_compose_policy.py --ports 443,80 <<<"$$cfg"
 	$(PROD_COMPOSE) up -d --wait
 
 dev: ## Start the development stack (kanakku-dev): Vite and API reload behind Caddy; wait until healthy
-	$(DEV_COMPOSE) config --format json | python3 infra/scripts/check_secret_access.py
+	cfg="$$($(DEV_COMPOSE) config --format json)"; \
+	python3 infra/scripts/check_secret_access.py <<<"$$cfg"; \
+	python3 infra/scripts/check_compose_policy.py --ports 443,80 <<<"$$cfg"
 	$(DEV_COMPOSE) up -d --wait
 
 # Production stops with the flags that started it. A host without prod.env never ran it
