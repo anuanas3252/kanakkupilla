@@ -6,6 +6,7 @@ with `UV_RUN`, `PNPM_WEB` and `WEB_DIST` pointed at stand-ins, so they need no D
 no build and no network.
 """
 
+import json
 import os
 import re
 import shlex
@@ -136,13 +137,199 @@ def test_stack_targets_check_secret_access_before_they_start(target, compose):
     ]
 
 
-def test_lint_infra_checks_both_stacks_from_the_example_env_files():
+def test_lint_infra_checks_every_stack_from_the_example_env_files():
     recipe = " ".join(_recipe("lint-infra"))
 
-    assert recipe.count("| python3 infra/scripts/check_compose_policy.py") == 2
+    assert recipe.count("| python3 infra/scripts/check_compose_policy.py") == 3
     assert "--env-file infra/compose/env/prod.env.example" in recipe
     assert "--env-file infra/compose/env/dev.env.example" in recipe
     assert "-f infra/compose/compose.dev.yaml config --format json" in recipe
+    assert "--env-file infra/compose/env/e2e.env.example" in recipe
+    assert "-f infra/compose/compose.e2e.yaml config --format json" in recipe
+
+
+def test_lint_infra_pins_the_host_ports_of_every_stack():
+    """G8b: production and development publish 443 and 80; e2e publishes 9443, 9080."""
+    checks = [
+        line
+        for line in _recipe("lint-infra")
+        if "python3 infra/scripts/check_compose_policy.py" in line
+    ]
+
+    arguments = [line.split("check_compose_policy.py", 1)[1].strip() for line in checks]
+    assert arguments == [
+        "--ports 443,80",
+        "--ports 443,80",
+        "--ports 9443,9080",
+    ]
+
+
+# --- make test-e2e (TEST 4.3, ruling T32) ---
+
+E2E_EXAMPLE = REPO_ROOT / "infra" / "compose" / "env" / "e2e.env.example"
+
+
+def _logged_stand_in(path: Path, log: Path, name: str, body: str = "exit 0") -> Path:
+    """Write a script that logs `<name> <args>` to the shared `log`, then runs body."""
+    path.write_text(
+        f'#!/bin/sh\necho "{name} $*" >> {shlex.quote(str(log))}\n{body}\n',
+        encoding="utf-8",
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def _test_e2e(
+    tmp_path: Path,
+    *,
+    config: dict[str, object] | None = None,
+    make_status: int = 0,
+    up_status: int = 0,
+    playwright_status: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
+    """Run `make test-e2e` with stand-ins for make, docker compose and pnpm.
+
+    Every stand-in logs to one file, so the log shows the order of the steps. The
+    compose stand-in also logs the KANAKKU_SECRETS_GID it was given, and prints
+    `config` for `config --format json`, which the real check_secret_access.py reads.
+    """
+    log = tmp_path / "calls.log"
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(config or {"name": "kanakku-e2e", "services": {}}), encoding="utf-8"
+    )
+    make = _logged_stand_in(tmp_path / "make", log, "make", f"exit {make_status}")
+    compose = _logged_stand_in(
+        tmp_path / "compose",
+        log,
+        "compose",
+        f'echo "  gid=$KANAKKU_SECRETS_GID" >> {shlex.quote(str(log))}\n'
+        f'case "$1" in\n'
+        f"  config) cat {shlex.quote(str(config_file))} ;;\n"
+        f"  up) exit {up_status} ;;\n"
+        f"esac",
+    )
+    pnpm = _logged_stand_in(
+        tmp_path / "pnpm",
+        log,
+        "pnpm",
+        'echo "  KANAKKU_E2E_COMPOSE=$KANAKKU_E2E_COMPOSE"'
+        f" >> {shlex.quote(str(log))}\n"
+        f"exit {playwright_status}",
+    )
+    env_file = tmp_path / "e2e.env"
+    result = _make(
+        "test-e2e",
+        f"MAKE={make}",
+        f"E2E_COMPOSE={compose}",
+        f"PNPM_WEB={pnpm}",
+        f"E2E_ENV_FILE={env_file}",
+    )
+    return result, _calls_in(log), env_file
+
+
+def _calls_in(log: Path) -> list[str]:
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_test_e2e_runs_its_steps_in_order(tmp_path):
+    result, calls, _env_file = _test_e2e(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    gid = f"  gid={os.getgid()}"
+    compose = str(tmp_path / "compose")
+    assert calls == [
+        "make --no-print-directory setup-secrets ENV=test",
+        "make --no-print-directory build",
+        "compose config --format json",
+        gid,
+        "compose up -d --wait --wait-timeout 300",
+        gid,
+        "pnpm exec playwright test",
+        f"  KANAKKU_E2E_COMPOSE={compose}",
+        "compose down -v --remove-orphans",
+        gid,
+    ]
+
+
+def test_test_e2e_tears_the_stack_down_when_a_test_fails(tmp_path):
+    result, calls, _env_file = _test_e2e(tmp_path, playwright_status=1)
+
+    assert result.returncode != 0
+    assert "pnpm exec playwright test" in calls
+    assert calls[-2] == "compose down -v --remove-orphans"
+
+
+def test_test_e2e_tears_the_stack_down_when_it_does_not_start(tmp_path):
+    result, calls, _env_file = _test_e2e(tmp_path, up_status=1)
+
+    assert result.returncode != 0
+    assert not any(call.startswith("pnpm") for call in calls)
+    assert calls[-2] == "compose down -v --remove-orphans"
+
+
+def test_test_e2e_starts_nothing_when_a_service_cannot_read_a_secret(tmp_path):
+    secret = tmp_path / "app_encryption_key"
+    secret.write_text("1:x\n", encoding="utf-8")
+    secret.chmod(0o600)
+    config: dict[str, object] = {
+        "name": "kanakku-e2e",
+        "secrets": {"app_encryption_key": {"file": str(secret)}},
+        "services": {
+            "api": {
+                "user": "10001:10001",
+                "secrets": [{"source": "app_encryption_key"}],
+            }
+        },
+    }
+
+    result, calls, _env_file = _test_e2e(tmp_path, config=config)
+
+    assert result.returncode != 0
+    assert "cannot read secret app_encryption_key" in result.stderr
+    started = ("compose up", "compose down", "pnpm")
+    assert not any(call.startswith(started) for call in calls)
+
+
+def test_test_e2e_stops_before_the_stack_when_a_preparation_fails(tmp_path):
+    result, calls, _env_file = _test_e2e(tmp_path, make_status=1)
+
+    assert result.returncode != 0
+    assert calls == ["make --no-print-directory setup-secrets ENV=test"]
+
+
+def test_test_e2e_copies_the_env_example_on_every_run(tmp_path):
+    env_file = tmp_path / "e2e.env"
+    env_file.write_text("KANAKKU_HOSTNAME=stale.localhost\n", encoding="utf-8")
+
+    result, _calls, env_file = _test_e2e(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert env_file.read_text(encoding="utf-8") == E2E_EXAMPLE.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_test_e2e_names_its_own_compose_project():
+    """G8b: every command of the e2e stack names kanakku-e2e and both compose files."""
+    line = next(
+        line
+        for line in MAKEFILE.read_text(encoding="utf-8").splitlines()
+        if line.startswith("E2E_COMPOSE :=")
+    )
+
+    assert line.split(":=", 1)[1].split() == [
+        "docker",
+        "compose",
+        "-p",
+        "kanakku-e2e",
+        "--env-file",
+        "$(E2E_ENV_FILE)",
+        "-f",
+        "infra/compose/compose.yaml",
+        "-f",
+        "infra/compose/compose.e2e.yaml",
+    ]
 
 
 # --- make test-property, test-ai, test-recovery, test-perf ---

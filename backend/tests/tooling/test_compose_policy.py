@@ -159,6 +159,64 @@ def test_policy_rejects_host_networking():
     assert _about(policy.check_policy(config), "caddy", "network_mode")
 
 
+# --- Rule 1b: caddy publishes exactly the expected host ports (`--ports`) ---
+
+
+def test_policy_accepts_exactly_the_expected_ports():
+    assert policy.check_policy(valid_config(), ports=frozenset({443, 80})) == []
+
+
+def test_policy_rejects_a_port_that_is_not_expected():
+    """The e2e stack must never bind 443 or 80, which production and development use."""
+    config = valid_config()
+    config["services"]["caddy"]["ports"].append(_port("9443", 8443, "127.0.0.1"))
+
+    violations = policy.check_policy(config, ports=frozenset({9443, 80, 443}))
+    assert violations == []
+
+    violations = policy.check_policy(config, ports=frozenset({9443}))
+    assert sorted(violations) == [
+        "caddy: publishes host port 443, which is not expected",
+        "caddy: publishes host port 80, which is not expected",
+    ]
+
+
+def test_policy_rejects_a_missing_expected_port():
+    violations = policy.check_policy(valid_config(), ports=frozenset({443, 80, 9080}))
+
+    assert violations == ["caddy: does not publish host port 9080"]
+
+
+def test_policy_expects_the_ports_on_caddy():
+    """Rule 1 already refuses a port on any other service."""
+    config = valid_config()
+    config["services"]["api"]["ports"] = [_port("443", 8000, "127.0.0.1")]
+    del config["services"]["caddy"]["ports"][0]
+
+    violations = policy.check_policy(config, ports=frozenset({443, 80}))
+
+    assert _about(violations, "api", "publishes ports")
+    assert "caddy: does not publish host port 443" in violations
+
+
+@pytest.mark.parametrize("published", ["9443-9444", "", "https"])
+def test_policy_reports_a_published_value_that_is_not_one_port(published):
+    config = valid_config()
+    config["services"]["caddy"]["ports"].append(_port(published, 8443, "127.0.0.1"))
+
+    violations = policy.check_policy(config, ports=frozenset({443, 80}))
+
+    assert len(violations) == 1
+    assert _about(violations, "caddy", "which is not expected")
+
+
+def test_policy_does_not_check_the_port_numbers_by_default():
+    config = valid_config()
+    config["services"]["caddy"]["ports"] = [_port("8443", 8443, "127.0.0.1")]
+
+    assert policy.check_policy(config) == []
+
+
 # --- Rule 2: no-new-privileges, cap_drop ALL, cap_add within the allow list ---
 
 
@@ -532,6 +590,24 @@ def test_main_takes_the_bind_address(monkeypatch):
     config["services"]["caddy"]["ports"] = [_port("443", 8443, "10.8.0.2")]
 
     assert _main(monkeypatch, config, "--bind-address", "10.8.0.2") == 0
+
+
+def test_main_takes_the_expected_ports(monkeypatch, capsys):
+    assert _main(monkeypatch, valid_config(), "--ports", "443,80") == 0
+    assert _main(monkeypatch, valid_config(), "--ports", "9443,9080") == 1
+
+    err = capsys.readouterr().err
+    assert "caddy: does not publish host port 9443" in err
+    assert "host port 443" in err
+
+
+@pytest.mark.parametrize("value", ["", "443,", "https", "443;80", "0", "65536", "-1"])
+def test_main_refuses_a_malformed_port_list(monkeypatch, capsys, value):
+    with pytest.raises(SystemExit) as stop:
+        _main(monkeypatch, valid_config(), "--ports", value)
+
+    assert stop.value.code == 2
+    assert "--ports" in capsys.readouterr().err
 
 
 def test_main_fails_closed_on_input_that_is_not_a_config(monkeypatch, capsys):

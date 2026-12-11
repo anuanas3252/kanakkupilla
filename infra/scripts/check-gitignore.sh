@@ -12,6 +12,9 @@ must_track=(
   apps/web/src/shared/lib/cn.ts
   backend/src/kanakku/platform/web/app.py
   packages/api-client/src/generated/index.ts
+  infra/compose/env/e2e.env.example
+  apps/web/e2e/auth.spec.ts
+  apps/web/e2e/design.spec.ts-snapshots/design-1440-design-linux.png
 )
 
 # Paths that must be ignored (git check-ignore exits 0).
@@ -22,6 +25,9 @@ must_ignore=(
   backend/.venv/x
   apps/web/dist/index.html
   apps/web/playwright-report/index.html
+  apps/web/test-results/x
+  apps/web/e2e/.state/owner.json
+  infra/compose/env/e2e.env
 )
 
 failures=0
