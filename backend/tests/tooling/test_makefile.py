@@ -236,6 +236,47 @@ def test_lint_infra_pins_the_host_ports_of_every_stack():
     ]
 
 
+# --- make revoke-sessions (SECURITY 8, incident step 1) ---
+
+
+def test_revoke_sessions_runs_the_admin_command_in_the_production_migrate_service():
+    """`make -n` prints the recipe without running it, so the test needs no Docker."""
+    result = _make("-n", "revoke-sessions")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "docker compose -p kanakku-prod --env-file infra/compose/env/prod.env "
+        "-f infra/compose/compose.yaml run --rm migrate kanakku-cli revoke-sessions"
+    ]
+
+
+def test_revoke_sessions_runs_exactly_one_compose_command(tmp_path):
+    log = tmp_path / "calls.log"
+    compose = _logged_stand_in(tmp_path / "compose", log, "compose")
+
+    result = _make("revoke-sessions", f"PROD_COMPOSE={compose}")
+
+    assert result.returncode == 0, result.stderr
+    assert _calls_in(log) == ["compose run --rm migrate kanakku-cli revoke-sessions"]
+
+
+def test_revoke_sessions_fails_when_the_command_fails(tmp_path):
+    compose = _logged_stand_in(
+        tmp_path / "compose", tmp_path / "calls.log", "compose", "exit 1"
+    )
+
+    result = _make("revoke-sessions", f"PROD_COMPOSE={compose}")
+
+    assert result.returncode != 0
+
+
+def test_help_lists_revoke_sessions():
+    result = _make("help")
+
+    assert "revoke-sessions" in result.stdout
+    assert "Revoke every session" in result.stdout
+
+
 # --- make test-e2e (TEST 4.3, ruling T32) ---
 
 E2E_EXAMPLE = REPO_ROOT / "infra" / "compose" / "env" / "e2e.env.example"

@@ -205,7 +205,7 @@ scan: build ## Scan dependencies, source, secrets, images and licences; fail on 
 PROD_COMPOSE := docker compose -p kanakku-prod --env-file infra/compose/env/prod.env -f infra/compose/compose.yaml
 KANAKKU_CLI := $(PROD_COMPOSE) run --rm migrate kanakku-cli
 
-.PHONY: create-owner maintenance-on maintenance-off
+.PHONY: create-owner maintenance-on maintenance-off revoke-sessions
 create-owner: ## Create the single owner for LOGIN=<name> (asks for the password; shows the TOTP secret and codes once)
 	@test -n "$${LOGIN:-}" || { echo "usage: make create-owner LOGIN=<name>" >&2; exit 2; }
 	$(KANAKKU_CLI) create-owner --login "$$LOGIN"
@@ -215,6 +215,10 @@ maintenance-on: ## Turn maintenance mode on, so unsafe requests get 503 (optiona
 
 maintenance-off: ## Turn maintenance mode off
 	$(KANAKKU_CLI) maintenance off
+
+# Incident step 1 (SECURITY 8): the owner must sign in again. It prints no secret.
+revoke-sessions: ## Revoke every session of the owner (incident step 1, SECURITY 8)
+	$(KANAKKU_CLI) revoke-sessions
 
 # --- Compose stacks (ARCHITECTURE 14.2) ---
 # Production is project kanakku-prod with infra/compose/env/prod.env. Development is
